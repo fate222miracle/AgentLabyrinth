@@ -2,6 +2,10 @@
 
 本页汇总优化的现象、改动范围、验证结果及来源。需求版本以 [V0.6](../product/requirements.md) 为准。真实样本、离线测量和模拟回归分别标明。完整历史索引见 [current-state](../handoffs/current-state.md)。
 
+## 2026-12-07 模型响应格式校验
+
+AIHubMix 和 DeepSeek 共用的解析器现在会把非对象响应、缺少消息的候选项、带非文本正文的最终回答归为 `INVALID_MODEL_RESPONSE`。兼容用量记录的配置会保留供应商已报告的 Token。六个离线样例在修复前均能复现问题，修复后通过；每例只发送一次模拟请求。
+
 ## 2026-11-13 双局 Judge 一次真实分段复测
 
 负责人同意对原 GLM 5.3 与 MiniMax M2.7 两局用 MiniMax M3 复测一次。北京时间 12:04:54 开始，沿用 v2 输入哈希 43712ece2…、60 秒和 4,096 输出 Token。发送一次请求，约 44.897 秒后收到 HTTP 200 响应头，正文约 216 ms 读完。上游 finish_reason=length，保留 3,970 输入及 4,096 输出 Token，归类 OUTPUT_TRUNCATED / INVALID_JUDGE_OUTPUT，未产出可接受结论。这次主要时间发生在收到响应头之前。旧超时没有阶段计时，且响应头前的等待还包含网络和上游处理，不能继续归因到其中单个环节。
