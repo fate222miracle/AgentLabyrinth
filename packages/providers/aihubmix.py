@@ -284,7 +284,10 @@ class AIHubMixModelProvider(ModelProvider):
         try:
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:
                 resp_bytes = resp.read()
-                return json.loads(resp_bytes.decode("utf-8"))  # type: ignore[no-any-return]
+                body = json.loads(resp_bytes.decode("utf-8"))
+                if not isinstance(body, dict):
+                    raise ModelProviderError("INVALID_MODEL_RESPONSE")
+                return body
         except urllib.error.HTTPError as err:
             upstream_code = None
             try:
@@ -376,7 +379,7 @@ class AIHubMixModelProvider(ModelProvider):
 
         if choices[0].get("finish_reason") == "length":
             reject("OUTPUT_TRUNCATED")
-        choice_msg = choices[0].get("message", {})
+        choice_msg = choices[0].get("message")
         if not isinstance(choice_msg, dict):
             reject("INVALID_MODEL_RESPONSE")
         tool_calls = choice_msg.get("tool_calls")
@@ -413,8 +416,10 @@ class AIHubMixModelProvider(ModelProvider):
                     reject("MALFORMED_TOOL_ARGUMENTS")
             action = calls[0] if len(calls) == 1 else ToolCallBatch(calls=tuple(calls))
         else:
-            content = choice_msg.get("content") or ""
-            action = FinalAnswer(text=content)
+            content = choice_msg.get("content")
+            if content is not None and not isinstance(content, str):
+                reject("INVALID_MODEL_RESPONSE")
+            action = FinalAnswer(text=content or "")
 
         if not isinstance(usage_data, dict):
             raise ModelProviderError("MISSING_TOKEN_USAGE")

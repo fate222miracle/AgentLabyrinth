@@ -544,3 +544,32 @@ def test_deepseek_uses_its_own_key_and_native_tool_choice(monkeypatch: pytest.Mo
     assert isinstance(result.action, ToolCall) and result.action.name == "inspect"
     assert result.estimated_cost.price_table_version == "deepseek-official-unverified"
     assert result.estimated_cost.is_known is False
+
+
+@pytest.mark.parametrize("body", [b"[]", b"null", b'"unexpected"'])
+def test_completion_requires_json_object(body: bytes) -> None:
+    provider = AIHubMixModelProvider(api_key="fixture")
+    with patch("urllib.request.urlopen") as send:
+        send.return_value.__enter__.return_value.read.return_value = body
+        with pytest.raises(ModelProviderError, match="INVALID_MODEL_RESPONSE") as caught:
+            asyncio.run(provider.generate([], [], ModelConfig(provider="aihubmix", model="test")))
+    assert caught.value.token_usage is None
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("choice", [{}, {"message": {"content": []}}, {"message": {"content": 7}}])
+def test_invalid_final_message_keeps_reported_usage(choice: dict[str, object]) -> None:
+    provider = AIHubMixModelProvider(api_key="fixture")
+    config = ModelConfig(
+        schema_version="1.1", tool_call_mode="single", provider="aihubmix", model="test"
+    )
+    response = {"choices": [choice], "usage": {"prompt_tokens": 8, "completion_tokens": 2}}
+    with patch.object(provider, "_send_http_request", return_value=response) as send:
+        with pytest.raises(ModelProviderError, match="INVALID_MODEL_RESPONSE") as caught:
+            asyncio.run(provider.generate([], [], config))
+    assert caught.value.token_usage is not None
+    assert (caught.value.token_usage.prompt_tokens, caught.value.token_usage.completion_tokens) == (
+        8,
+        2,
+    )
+    send.assert_called_once()
