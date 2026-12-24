@@ -44,7 +44,11 @@ npm --prefix apps/web run dev -- --host 127.0.0.1 --port 5173 --strictPort
 <details>
 <summary>配置真实模型</summary>
 
-参考 [.env.example](.env.example) 在仓库根目录创建 `.env`。使用 DeepSeek 官方接口时填写 `DEEPSEEK_API_KEY`，使用 AIHubMix 时填写 `AIHUBMIX_API_KEY`。只需填写自己使用的服务。然后用以下命令启动或重启 API。
+参考 [.env.example](.env.example) 在仓库根目录创建 `.env`。使用 DeepSeek 官方接口时填写 `DEEPSEEK_API_KEY`，使用 AIHubMix 时填写 `AIHUBMIX_API_KEY`。只需填写自己使用的服务。
+
+使用京东云时，保留示例中的 `JDCLOUD_BASE_URL` 和 `JDCLOUD_MODEL`，填写 `JDCLOUD_API_KEY`。目前支持 `deepseek-v4.1-flash-1214-a`。重启 API 并刷新页面后，手动选择 **DeepSeek V4.1 Flash · 京东云 · 可能计费**。目录只检查配置，实际可用性及费用以京东云账户为准。
+
+用以下命令启动或重启 API。
 
 ~~~bash
 uv run --locked --env-file .env python -m uvicorn apps.api.main:app --host 127.0.0.1 --port 8000

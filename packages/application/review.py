@@ -16,6 +16,7 @@ from packages.domain.models import (
     FinalAnswer,
     Message,
     ModelConfig,
+    ProviderName,
     TokenUsage,
 )
 from packages.domain.ports import ModelProvider, ModelProviderError
@@ -91,7 +92,7 @@ class EpisodeReviewArtifact(Contract):
     rationale: str | None = Field(default=None, max_length=2000)
     event_ids: tuple[UUID, ...] = ()
     reviewer_label: str | None = Field(default=None, max_length=80)
-    provider: Literal["fake", "aihubmix", "deepseek"] | None = None
+    provider: ProviderName | None = None
     model: str | None = None
     prompt_version: JudgePromptVersion | None = None
     token_usage: TokenUsage | None = None

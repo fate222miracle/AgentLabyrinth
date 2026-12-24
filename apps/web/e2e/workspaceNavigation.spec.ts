@@ -71,7 +71,8 @@ test('recent records label their limited scope and errors cannot leave stale suc
   await page.addInitScript(id => localStorage.setItem('al_recent_episodes', JSON.stringify([id])), source.episode.episode_id);
   await page.goto('/runs');
   await expect(page.getByRole('heading', { name: '运行记录', exact: true })).toBeVisible();
-  await expect(page.locator('.records-scope')).toContainText('还不是数据库全部历史');
+  await expect(page.locator('.records-scope')).toContainText('最多显示 15 条');
+  await expect(page.locator('.records-scope')).toContainText('更早的记录可用完整 ID 读取');
   await expect(page.locator('.record-row')).toContainText('order-status-001');
   await page.locator('.record-row').click();
   await expect(page.locator('#eval-badge')).toContainText('评测通过');
@@ -81,4 +82,37 @@ test('recent records label their limited scope and errors cannot leave stale suc
   await expect(page.getByRole('alert')).toBeVisible();
   await expect(page.locator('#eval-badge')).toHaveCount(0);
   await expect(page.locator('.episode-review-card')).toHaveCount(0);
+});
+
+test('recent runs keep 15 across tabs and reloads and can find an older model', async ({ page, context, request }) => {
+  const source = parseApi(episodeResponseSchema, await (await request.post('/api/v1/episodes', {
+    data: { provider: 'fake', model: 'fake-model', task_id: 'order-status-001' },
+  })).json()).artifact;
+  const id = source.episode.episode_id;
+  const ids = Array.from({ length: 15 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+  ids[12] = parseApi(episodeResponseSchema, await (await request.post('/api/v1/episodes', {
+    data: { provider: 'fake', model: 'fake-model', task_id: 'order-status-002' },
+  })).json()).artifact.episode.episode_id;
+  await page.goto('/tasks');
+  await page.evaluate(values => localStorage.setItem('al_recent_episodes', JSON.stringify(values)), ids);
+  await page.goto('/runs');
+  const rows = page.locator('.record-row');
+  await expect(rows).toHaveCount(15);
+  await expect(rows.last()).toContainText(ids[14]);
+  const filter = page.getByLabel('筛选最近访问');
+  await filter.fill(source.agent.model.model);
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText(ids[12]);
+  await filter.clear();
+  const other = await context.newPage();
+  await other.goto(`/runs/${id}`);
+  await expect(rows.first()).toContainText(id);
+  await expect(rows.last()).toContainText(ids[13]);
+  await other.close();
+  await page.reload();
+  await expect(rows).toHaveCount(15);
+  await filter.fill(source.agent.model.model);
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText(id);
+  await expect(rows.last()).toContainText(ids[12]);
 });

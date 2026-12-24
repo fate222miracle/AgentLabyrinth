@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { comparableHistory, savedUsage, summarizeEpisode } from '../src/historySummary.ts';
+import { comparableHistory, recentVisits, savedUsage, summarizeEpisode } from '../src/historySummary.ts';
 import { episodeResponse, trace } from './apiFixtures.mjs';
+
+test('recent runs preserve the old five, deduplicate visits and evict only beyond fifteen', () => {
+  const ids = Array.from({ length: 15 }, (_, i) => String(i));
+  assert.deepEqual(recentVisits(ids.slice(0, 5)), ids.slice(0, 5));
+  assert.deepEqual(recentVisits(['14', ...ids]), ['14', ...ids.slice(0, 14)]);
+  assert.deepEqual(recentVisits(['new', ...ids]), ['new', ...ids.slice(0, 14)]);
+});
 
 test('saved usage distinguishes reported fragments, missing usage and reconciled zero', () => {
   const artifact = episodeResponse().artifact;

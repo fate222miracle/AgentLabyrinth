@@ -89,7 +89,10 @@ export function keyFields(
 }
 
 /** Explain saved failures without inferring quota exhaustion or retrying. */
-export function explainFailure(detail: string): string {
+export function explainFailure(detail: string, prompt?: { used: number; limit?: number }): string {
+  const input = prompt && prompt.limit != null
+    ? `累计输入 ${prompt.used.toLocaleString('en-US')} Token，上限 ${prompt.limit.toLocaleString('en-US')} Token`
+    : '累计输入已超出 Token 上限';
   const explanations: Record<string, string> = {
     RATE_LIMIT_EXCEEDED: '供应商限流：稍后再试，并检查账号当日配额。',
     AUTHENTICATION_FAILED: '后端 API Key 缺失、失效或认证失败。',
@@ -104,7 +107,12 @@ export function explainFailure(detail: string): string {
     REQUEST_TIMEOUT: '模型请求超时。',
     OUTPUT_TRUNCATED: '模型输出达到单次上限，未形成完整行动。',
     INVALID_ARGUMENTS: '工具参数不符合 schema；Baseline 会终止，Recovery 最多纠错一次。',
-    task_token_budget_exceeded: '累计输入与输出超出任务 Token 预算，可在运行前显式调整。',
+    agent_max_prompt_tokens_exceeded: `${input}。本轮响应返回后已停止，未执行后续工具。每轮携带的历史消息也会计入输入。`,
+    agent_max_prompt_tokens_reached: '累计输入已达到上限，已停止下一轮模型请求。',
+    agent_max_completion_tokens_exceeded: '累计输出已超出上限，本轮响应返回后已停止。',
+    agent_max_completion_tokens_reached: '累计输出已达到上限，已停止下一轮模型请求。',
+    task_token_budget_exceeded: '累计输入与输出超出任务 Token 预算，本轮响应返回后已停止。',
+    task_token_budget_reached: '累计输入与输出已达到任务 Token 预算，已停止下一轮模型请求。',
     max_execution_time_exceeded: '本次运行已达到总时限，停止后续调用并保留已完成状态。',
     upstream_usage_unknown: '本次运行已达到总时限；在途模型请求的最终用量未知，不会自动重试。',
     missing_submission: '模型只返回文本，未调用工具完成提交。',

@@ -9,6 +9,13 @@ export interface EpisodeHistorySummary {
 import type { EpisodeArtifact, ExperimentDashboardItem } from './apiContracts.ts';
 export type { ExperimentDashboardItem } from './apiContracts.ts';
 
+export const recentEpisodeLimit = 15;
+
+/** Browser visits are newest first. Reopening a run only moves it to the front. */
+export function recentVisits(ids: string[]): string[] {
+  return [...new Set(ids)].slice(0, recentEpisodeLimit);
+}
+
 /** Reconcile saved reports; absent responses must never imply zero total usage. */
 export function savedUsage(artifact: EpisodeArtifact) {
   const { events, episode } = artifact;
