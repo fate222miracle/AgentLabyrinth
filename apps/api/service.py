@@ -232,6 +232,8 @@ class EpisodeService:
         self._gridworld_batch: asyncio.Task[None] | None = None
         self._gridworld_batch_id: UUID | None = None
         self._gridworld_batch_lock = asyncio.Lock()
+        # Windows can deny atomic replacement while the progress endpoint reads the file.
+        self._batch_manifest_lock = threading.Lock()
         self._resuming_experiments: set[UUID] = set()
 
     def _job_path(self, experiment_id: UUID) -> Path:
@@ -1148,7 +1150,8 @@ class EpisodeService:
         return self.artifacts_dir / "gridworld-batches" / f"{batch_id}.json"
 
     def _save_gridworld_batch(self, plan: BatchPlan) -> None:
-        write_text_atomically(self._batch_path(plan.batch_id), plan.model_dump_json())
+        with self._batch_manifest_lock:
+            write_text_atomically(self._batch_path(plan.batch_id), plan.model_dump_json())
 
     async def start_gridworld_batch(self) -> BatchView:
         """Freeze four episodes under the same settings before any inference."""
@@ -1301,7 +1304,9 @@ class EpisodeService:
         plans = []
         for path in (self.artifacts_dir / "gridworld-batches").glob("*.json"):
             try:
-                plan = BatchPlan.model_validate_json(path.read_text(encoding="utf-8"))
+                with self._batch_manifest_lock:
+                    manifest = path.read_text(encoding="utf-8")
+                plan = BatchPlan.model_validate_json(manifest)
                 if path.stem != str(plan.batch_id):
                     raise ValueError("Batch ID mismatch")
                 plans.append(plan)
