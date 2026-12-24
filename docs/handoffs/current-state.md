@@ -1,6 +1,24 @@
 # Current state
 
-更新：2026-12-15。需求唯一来源：`docs/product/requirements.md` **V0.6**。不依赖历史聊天。
+更新：2026-12-18。需求唯一来源：`docs/product/requirements.md` **V0.6**。不依赖历史聊天。
+
+## 2026-12-18 京东云退款审批输入超限
+
+`refund-evidence-chain-003` 原始 MCP 记录中，模型首轮两次检索，随后逐份读完五份证据。第七轮返回了工具调用，累计输入 20,903、输出 423。输入先触发 20,000 上限，Runtime 未执行本轮行动，最终没有提交。记录没有保存该调用的参数，无法判断拟提交的答案是否正确。
+
+阅读顺序为 `packages/runtime/session.py` 的消息构造、`packages/providers/aihubmix.py` 的 `_message_json`、`packages/providers/deepseek.py` 的京东云开关、`packages/runtime/handwritten/budget.py` 的 `accrue_usage` 和 Web `traceSteps.ts` 的失败说明。只对京东云的结构化历史直接保留中文并压缩 JSON 空白，原字符串不变。保留原预算、评分、历史和其他来源的编码。
+
+按已保存事件重建七轮完整输入，逐项解析相等，累计消息正文和工具参数从 29,683 降至 13,703 字符，不含工具定义或外层协议，不能按此推算真实 Token。临时目录使用本机 MCP 和模拟模型，前六轮按原动作，第七轮使用构造的正确提交。原报告用量复现超限，模拟每轮少 400 输入 Token 时成功提交并通过规则。该模拟只验证预算边界与执行路径，没有新增真实推理，也未修改用户历史。实际节省与重跑结果待验证。
+
+本轮 Provider、预算、DeepSeek 集成、GridWorld 产品四文件 89 项通过，3 个相关 Python 文件 Ruff 与 Mypy 通过，Web 56 项 Node、typecheck 和 build 通过。未重跑全仓门禁。
+
+## 2026-12-18 京东云 DeepSeek
+
+按 [ADR-052](../adr/ADR-052-jdcloud-deepseek.md) 接入本机配置的 `deepseek-v4.1-flash-1214-a`。阅读顺序为 `packages/providers/deepseek.py` 配置检查、`apps/api/service.py` 目录与运行准入、`apps/web/src/apiContracts.ts` 和 `App.tsx` 选择模型、`JDCloudModelProvider` 发起请求。缺配置时隐藏入口，来源或部署不匹配时拒绝运行。前端只获得来源、型号和说明，历史按 `jdcloud` 回读，价格未知。原四个 AIHubMix 候选、Fake 与默认值保留。
+
+本地 5173 的 `/api/v1/meta` 已返回京东云和原五项，两个 GridWorld 单次任务均列出该部署。仅查配置与目录，未发真实推理、评审或批量请求。实际权限、工具调用兼容性和费用仍需真实验证。根目录 `.env` 保持本地忽略。
+
+离线验证覆盖 `test_deepseek_product.py`、`test_gridworld_product.py`、`test_aihubmix_provider.py`。前两轮固定批次测试遇到 Windows 文件替换拒绝访问，在同一服务内对进度读取与清单写入加互斥后，三文件合计 77 项通过。未扩展跨进程锁。10 个 Python 文件 Ruff 与 Mypy、Web typecheck 和 build、55 项 Node、Edge 京东云选择与隔离代理检查共 2 项通过。未跑全仓门禁。
 
 ## 2026-12-15 运行记录最近访问上限
 

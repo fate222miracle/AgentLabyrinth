@@ -86,6 +86,8 @@ from packages.domain.models import (
     ModelConfig,
     ModelResponse,
     PlanningConfig,
+    ProviderName,
+    RealProviderName,
     ReflectionConfig,
     RunConfig,
     RuntimeBackend,
@@ -151,7 +153,13 @@ from packages.environments.tool_lab.mcp import MCP_DISCONNECTED_URL, MCPToolLabE
 from packages.evaluation.bfcl import BFCLEvaluator
 from packages.evaluation.order_status import OrderStatusEvaluator
 from packages.providers.aihubmix import AIHubMixModelProvider, list_available_model_ids
-from packages.providers.deepseek import DEEPSEEK_MODEL, DeepSeekModelProvider
+from packages.providers.deepseek import (
+    DEEPSEEK_MODEL,
+    JDCLOUD_MODEL,
+    DeepSeekModelProvider,
+    JDCloudModelProvider,
+    jdcloud_configured,
+)
 from packages.providers.fake import FakeModelProvider
 from packages.providers.gridworld_fake import GridWorldFakeProvider
 from packages.runtime.factory import create_runtime, runtime_version
@@ -232,6 +240,8 @@ class EpisodeService:
         self._gridworld_batch: asyncio.Task[None] | None = None
         self._gridworld_batch_id: UUID | None = None
         self._gridworld_batch_lock = asyncio.Lock()
+        # Windows can deny atomic replacement while the progress endpoint reads the file.
+        self._batch_manifest_lock = threading.Lock()
         self._resuming_experiments: set[UUID] = set()
 
     def _job_path(self, experiment_id: UUID) -> Path:
@@ -598,7 +608,7 @@ class EpisodeService:
 
     @staticmethod
     def _gridworld_agent(
-        provider: Literal["fake", "aihubmix", "deepseek"] = "fake",
+        provider: ProviderName = "fake",
         model: str = "gridworld-fake-v1",
         *,
         max_actions: int = GRIDWORLD_MAX_ACTIONS,
@@ -776,6 +786,15 @@ class EpisodeService:
                     notes="直连 DeepSeek 官方。手动开始后产生按量计费请求。",
                 )
             )
+        if jdcloud_configured():
+            models.append(
+                ModelOption(
+                    id=JDCLOUD_MODEL,
+                    name="DeepSeek V4.1 Flash · 京东云 · 可能计费",
+                    provider="jdcloud",
+                    notes=f"京东云部署 {JDCLOUD_MODEL}。运行和评审可能计费，以京东云账单为准。",
+                )
+            )
         return models, default_model
 
     def get_meta(self) -> MetaResponse:
@@ -812,7 +831,8 @@ class EpisodeService:
                 suite="gridworld",
                 split=str(task.evaluator_config.get("split", "development")),
                 allowed_model_ids=sorted(
-                    GRIDWORLD_ALLOWED_MODEL_IDS | {m.id for m in models if m.provider == "deepseek"}
+                    GRIDWORLD_ALLOWED_MODEL_IDS
+                    | {m.id for m in models if m.provider in ("deepseek", "jdcloud")}
                 ),
             )
             for task in self._load_gridworld_tasks()
@@ -847,13 +867,17 @@ class EpisodeService:
         return bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
 
     def _admit_real_model(self, provider: str, model: str) -> None:
+        if provider == "jdcloud":
+            if model != JDCLOUD_MODEL or not jdcloud_configured():
+                raise ValueError("京东云 DeepSeek 未配置或型号不受支持")
+            return
         if provider == "deepseek":
             if model != DEEPSEEK_MODEL or not self._deepseek_configured():
                 raise ValueError("DeepSeek Flash 未配置或型号不受支持")
             return
         if (
             provider != "aihubmix"
-            or model == DEEPSEEK_MODEL
+            or model in (DEEPSEEK_MODEL, JDCLOUD_MODEL)
             or not is_model_permitted(model, self._configured_model_ids())
         ):
             raise ValueError(f"Model '{model}' is not in the allowed free model whitelist")
@@ -861,6 +885,8 @@ class EpisodeService:
 
     @staticmethod
     def _real_provider(provider: str) -> ModelProvider:
+        if provider == "jdcloud":
+            return JDCloudModelProvider()
         if provider == "deepseek":
             return DeepSeekModelProvider()
         return AIHubMixModelProvider(min_request_interval=13.0)
@@ -1077,7 +1103,7 @@ class EpisodeService:
         model: str,
         *,
         gallery_v3: bool,
-        provider: Literal["aihubmix", "deepseek"] = "aihubmix",
+        provider: RealProviderName = "aihubmix",
     ) -> tuple[TaskSpec, AgentSpec]:
         task = self._gridworld_real_budget_task(task, gallery_v3=gallery_v3)
         GridWorldEnvironment._validate_task(task)
@@ -1100,8 +1126,9 @@ class EpisodeService:
     def _gridworld_real_provider(
         *, gallery_v3: bool, provider: str = "aihubmix", gallery: bool = False
     ) -> ModelProvider:
-        if provider == "deepseek":
-            return DeepSeekModelProvider(
+        if provider in ("deepseek", "jdcloud"):
+            adapter = JDCloudModelProvider if provider == "jdcloud" else DeepSeekModelProvider
+            return adapter(
                 required_tool=True,
                 timeout=60.0 if gallery_v3 else 30.0,
                 compact_message_json=gallery,
@@ -1148,7 +1175,8 @@ class EpisodeService:
         return self.artifacts_dir / "gridworld-batches" / f"{batch_id}.json"
 
     def _save_gridworld_batch(self, plan: BatchPlan) -> None:
-        write_text_atomically(self._batch_path(plan.batch_id), plan.model_dump_json())
+        with self._batch_manifest_lock:
+            write_text_atomically(self._batch_path(plan.batch_id), plan.model_dump_json())
 
     async def start_gridworld_batch(self) -> BatchView:
         """Freeze four episodes under the same settings before any inference."""
@@ -1301,7 +1329,9 @@ class EpisodeService:
         plans = []
         for path in (self.artifacts_dir / "gridworld-batches").glob("*.json"):
             try:
-                plan = BatchPlan.model_validate_json(path.read_text(encoding="utf-8"))
+                with self._batch_manifest_lock:
+                    manifest = path.read_text(encoding="utf-8")
+                plan = BatchPlan.model_validate_json(manifest)
                 if path.stem != str(plan.batch_id):
                     raise ValueError("Batch ID mismatch")
                 plans.append(plan)
@@ -1407,9 +1437,11 @@ class EpisodeService:
             b.agent.model.model.casefold(),
         }:
             raise ValueError("请选择不同于两局参评模型的评审模型")
-        judge_provider: Literal["aihubmix", "deepseek"] = (
-            "deepseek" if req.judge_model == DEEPSEEK_MODEL else "aihubmix"
-        )
+        judge_provider: RealProviderName = "aihubmix"
+        if req.judge_model == DEEPSEEK_MODEL:
+            judge_provider = "deepseek"
+        elif req.judge_model == JDCLOUD_MODEL:
+            judge_provider = "jdcloud"
         provider, config = await self._live_judge(
             req.judge_model, timeout=60.0, provider=judge_provider
         )
@@ -1460,12 +1492,14 @@ class EpisodeService:
         model: str,
         *,
         timeout: float = 30.0,
-        provider: Literal["aihubmix", "deepseek"] = "aihubmix",
+        provider: RealProviderName = "aihubmix",
     ) -> tuple[ModelProvider, ModelConfig]:
         await asyncio.to_thread(self._admit_real_model, provider, model)
         return (
-            DeepSeekModelProvider(timeout=timeout)
-            if provider == "deepseek"
+            (JDCloudModelProvider if provider == "jdcloud" else DeepSeekModelProvider)(
+                timeout=timeout
+            )
+            if provider in ("deepseek", "jdcloud")
             else AIHubMixModelProvider(
                 timeout=timeout,
                 min_request_interval=13.0,

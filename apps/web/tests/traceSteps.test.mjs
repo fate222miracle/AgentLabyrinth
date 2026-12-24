@@ -2,6 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { explainFailure } from '../src/traceSteps.ts';
 
+test('input limit reports the saved budget and distinguishes a post-response stop', () => {
+  const reason = 'agent_max_prompt_tokens_exceeded';
+  const message = explainFailure(reason, { used: 20903, limit: 20000 });
+  assert.match(message, /20,903 Token，上限 20,000 Token/);
+  assert.match(message, /未执行后续工具/);
+  assert.ok(message.includes(reason));
+  assert.doesNotMatch(explainFailure(reason), /20,000|undefined/);
+  assert.match(explainFailure('agent_max_prompt_tokens_reached'), /下一轮模型请求/);
+});
+
 test('network failure does not assert exhausted quota and unknown usage stops further admission', () => {
   assert.match(explainFailure('provider_error: NETWORK_CONNECTION_FAILED'), /不能判断每日额度/);
   assert.match(explainFailure('EXPERIMENT_TOKEN_USAGE_UNKNOWN'), /未执行侧不能按失败或零用量/);

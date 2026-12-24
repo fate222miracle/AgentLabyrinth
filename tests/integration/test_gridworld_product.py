@@ -1097,6 +1097,29 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--crash-grid
     )
 
 
+def test_jdcloud_gridworld_single(
+    product_client: tuple[TestClient, EpisodeService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = product_client
+    model = "deepseek-v4.1-flash-1214-a"
+    monkeypatch.setenv("JDCLOUD_BASE_URL", "https://modelservice.jdcloud.com/v1")
+    monkeypatch.setenv("JDCLOUD_MODEL", model)
+    monkeypatch.setenv("JDCLOUD_API_KEY", "jd-test-only")
+    catalog = client.get("/api/v1/meta").json()
+    grid = next(task for task in catalog["tasks"] if task["suite"] == "gridworld")
+    assert model in grid["allowed_model_ids"]
+    req = _real_episode_request(provider="jdcloud", model=model)
+    with patch(
+        "apps.api.service.JDCloudModelProvider", return_value=LocalGridWorldModelSubstitute()
+    ) as factory:
+        response = client.post("/api/v1/episodes", json=req)
+    assert response.status_code == 201, response.text
+    factory.assert_called_once_with(required_tool=True, timeout=30.0, compact_message_json=False)
+    result = response.json()["artifact"]
+    assert result["agent"]["model"]["provider"] == "jdcloud"
+    assert result["evaluation"]["success"]
+
+
 def test_deepseek_catalog_and_gridworld_single_use_the_direct_provider(
     product_client: tuple[TestClient, EpisodeService], monkeypatch: pytest.MonkeyPatch
 ) -> None:

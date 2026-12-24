@@ -4,6 +4,7 @@ import asyncio
 import errno
 import http.client
 import io
+import json
 import socket
 import ssl
 import urllib.error
@@ -14,7 +15,85 @@ import pytest
 from packages.domain.models import FinalAnswer, Message, ModelConfig, ToolCall, ToolSchema
 from packages.domain.ports import ModelProviderError
 from packages.providers.aihubmix import AIHubMixModelProvider, list_available_model_ids
-from packages.providers.deepseek import DeepSeekModelProvider
+from packages.providers.deepseek import (
+    JDCLOUD_BASE_URL,
+    JDCLOUD_MODEL,
+    DeepSeekModelProvider,
+    JDCloudModelProvider,
+)
+
+
+def test_jdcloud_preserves_unicode_and_all_history_in_model_visible_json() -> None:
+    call = ToolCall(call_id="1", name="search_documents", arguments={"query": "退款申请"})
+    history = [
+        Message(role="system", content={"constraints": ["核验完整依据", "先阅读再提交"]}),
+        Message(role="user", content={"description": "核验退款审批", "case": "REF-926"}),
+        Message(role="assistant", tool_calls=(call,)),
+        Message(role="tool", tool_call_id="1", content={"title": "支付核对", "ok": True}),
+        Message(role="assistant", content={"note": "保留证据"}),
+        Message(role="user", content=r'原文 \u4e2d "双引号"'),
+    ]
+    original = DeepSeekModelProvider()._format_messages(history)
+    encoded = JDCloudModelProvider()._format_messages(history)
+    assert len(encoded) == len(history)
+    assert encoded[-1]["content"] == history[-1].content
+    for i in (0, 1, 3, 4):
+        assert json.loads(encoded[i]["content"]) == history[i].content
+        assert len(encoded[i]["content"]) < len(original[i]["content"])
+        assert "\\u" not in encoded[i]["content"]
+        assert "\\u" in original[i]["content"]
+    assert encoded[2]["tool_calls"][0]["function"]["arguments"] == '{"query":"退款申请"}'
+    assert encoded[2]["tool_calls"][0]["id"] == encoded[3]["tool_call_id"] == "1"
+
+
+def test_jdcloud_request_uses_only_its_own_host_model_and_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AIHUBMIX_API_KEY", "other")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "official")
+    monkeypatch.setenv("JDCLOUD_BASE_URL", JDCLOUD_BASE_URL)
+    monkeypatch.setenv("JDCLOUD_MODEL", JDCLOUD_MODEL)
+    monkeypatch.setenv("JDCLOUD_API_KEY", "jd-test")
+    provider = JDCloudModelProvider(required_tool=True)
+    config = ModelConfig(provider="jdcloud", model=JDCLOUD_MODEL)
+    tool = ToolSchema(
+        name="inspect",
+        description="Observe",
+        parameters={"type": "object"},
+        version="1.0",
+        risk_level="READ_ONLY",
+    )
+    with patch("urllib.request.urlopen") as send:
+        send.return_value.__enter__.return_value.read.return_value = json.dumps(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "tool_calls": [
+                                {"id": "call1", "function": {"name": "inspect", "arguments": "{}"}}
+                            ]
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 3},
+            }
+        ).encode()
+        result = asyncio.run(provider.generate([], [tool], config))
+        req = send.call_args.args[0]
+        assert req.full_url == "https://modelservice.jdcloud.com/v1/chat/completions"
+        assert req.get_header("Authorization") == "Bearer jd-test"
+        assert "Authorization" not in req.headers  # Never copied onto redirects.
+        body = json.loads(req.data)
+        assert body["model"] == JDCLOUD_MODEL and body["tool_choice"] == "required"
+        assert isinstance(result.action, ToolCall)
+        assert result.estimated_cost.price_table_version == "jdcloud-unverified"
+        with pytest.raises(ModelProviderError, match="MODEL_NOT_FOUND"):
+            asyncio.run(provider.generate([], [], config.model_copy(update={"model": "other"})))
+        monkeypatch.delenv("JDCLOUD_API_KEY")
+        with pytest.raises(ModelProviderError, match="AUTHENTICATION_FAILED"):
+            asyncio.run(provider.generate([], [], config))
+        send.assert_called_once()
 
 
 @pytest.mark.parametrize("operation", ["catalog", "completion"])

@@ -18,6 +18,8 @@ from packages.domain.models import (
     ContextPolicy,
     EpisodeArtifact,
     PlanningConfig,
+    ProviderName,
+    RealProviderName,
     ReflectionConfig,
     RuntimeBackend,
     RuntimeStrategy,
@@ -25,7 +27,7 @@ from packages.domain.models import (
     ToolCallMode,
 )
 from packages.environments.gridworld.environment import GRID_LAYOUTS, SOURCE_TOKEN_BUDGET
-from packages.providers.deepseek import DEEPSEEK_MODEL
+from packages.providers.deepseek import DEEPSEEK_MODEL, JDCLOUD_MODEL
 
 ALLOWED_AIHUBMIX_MODELS: set[str] = {
     "coding-minimax-m2.7-free",
@@ -67,7 +69,7 @@ class ModelOption(BaseModel):
 
     id: str
     name: str
-    provider: Literal["fake", "aihubmix", "deepseek"]
+    provider: ProviderName
     is_default: bool = False
     is_experimental: bool = False
     notes: str = ""
@@ -117,7 +119,7 @@ class CreateEpisodeRequest(BaseModel):
     schema_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8"] = "1.3"
     tool_call_mode: ToolCallMode | None = None
     request_id: UUID = Field(default_factory=uuid4)
-    provider: Literal["fake", "aihubmix", "deepseek"]
+    provider: ProviderName
     model: str
     scenario: (
         Literal[
@@ -203,6 +205,7 @@ class CreateEpisodeRequest(BaseModel):
                 (
                     (self.provider == "aihubmix" and self.model in GRIDWORLD_ALLOWED_MODEL_IDS)
                     or (self.provider == "deepseek" and self.model == DEEPSEEK_MODEL)
+                    or (self.provider == "jdcloud" and self.model == JDCLOUD_MODEL)
                 )
                 and self.scenario is None
                 and self.token_budget is None
@@ -232,7 +235,7 @@ class GridWorldComparisonRow(BaseModel):
     task_version: str
     seed: int
     model_id: str
-    provider: Literal["fake", "aihubmix", "deepseek"]
+    provider: ProviderName
     context_rounds: int | None
     max_steps: int
     token_budget: int
@@ -288,7 +291,7 @@ class CreateEpisodeReviewRequest(BaseModel):
     request_id: UUID = Field(default_factory=uuid4)
     episode_id: UUID
     method: Literal["human", "llm_judge"]
-    judge_provider: Literal["aihubmix", "deepseek"] | None = None
+    judge_provider: RealProviderName | None = None
     judge_model: str | None = Field(default=None, min_length=1, max_length=200)
     human: HumanReviewInput | None = None
     judge_scenario: Literal["success", "invalid_json", "bad_reference", "provider_error"] | None = (
@@ -357,7 +360,7 @@ class CreateExperimentRequest(BaseModel):
     ] = "1.5"
     tool_call_mode: ToolCallMode | None = None
     request_id: UUID = Field(default_factory=uuid4)
-    provider: Literal["fake", "aihubmix", "deepseek"]
+    provider: ProviderName
     model: str
     scenario: (
         Literal[

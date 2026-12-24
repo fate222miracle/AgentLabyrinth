@@ -61,12 +61,16 @@ class Budget(Contract):
     max_estimated_cost: Decimal = Field(default=Decimal("1"), gt=0, allow_inf_nan=False)
 
 
+RealProviderName = Literal["aihubmix", "deepseek", "jdcloud"]
+ProviderName = Literal["fake", RealProviderName]
+
+
 class ModelConfig(Contract):
     """Model provider configuration supporting simulated and real gateways."""
 
     schema_version: Literal["1.0", "1.1"] = "1.0"  # type: ignore[assignment]
     tool_call_mode: ToolCallMode | None = None
-    provider: Literal["fake", "aihubmix", "deepseek"] = "fake"
+    provider: ProviderName = "fake"
     model: str = "fake-orders-v1"
     temperature: float = Field(default=0.0, ge=0, le=2)
     max_tokens: PositiveInt | None = None
