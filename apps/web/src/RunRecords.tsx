@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { EpisodeHistorySummary } from './historySummary';
+import { recentEpisodeLimit, type EpisodeHistorySummary } from './historySummary';
 import { HistoryReader } from './HistoryReader';
 
 export function RunRecords({ ids, summaries, value, busy, onChange, onRead }: {
@@ -16,7 +16,7 @@ export function RunRecords({ ids, summaries, value, busy, onChange, onRead }: {
     <div className="records-toolbar"><label>筛选最近访问<input className="form-input" type="search" value={query}
       placeholder="任务、模型或运行 ID" onChange={event => setQuery(event.target.value)} /></label>
       <HistoryReader kind="episode" value={value} busy={busy} onChange={onChange} onRead={onRead} /></div>
-    <p className="records-scope">仅显示此浏览器最近访问的 {ids.length} 条运行，最多 5 条。可用完整 ID 读取其他保存记录；这里还不是数据库全部历史。</p>
+    <p className="records-scope">此浏览器最近访问了 {ids.length} 条运行，最多显示 {recentEpisodeLimit} 条。更早的记录可用完整 ID 读取。</p>
     <div className="record-list">{filtered.map(id => {
       const item = summaries[id];
       const ready = item?.status === 'ready';

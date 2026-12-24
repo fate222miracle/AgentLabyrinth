@@ -9,7 +9,7 @@ import { ReadableFields, fieldLabels } from './ReadableFields';
 import { McpFlowReplay } from './McpFlowReplay';
 import { GridWorldMap } from './GridWorldMap';
 import { GridWorldComparison } from './GridWorldComparison';
-import { summarizeEpisode, type EpisodeHistorySummary, type ExperimentDashboardItem } from './historySummary';
+import { recentVisits, summarizeEpisode, type EpisodeHistorySummary, type ExperimentDashboardItem } from './historySummary';
 import { ExperimentDashboard } from './ExperimentDashboard';
 import { readEpisodeStream } from './streamEpisode';
 import { RequestGeneration } from './requestGeneration';
@@ -596,17 +596,21 @@ export default function App() {
       .catch(() => { setResumableJobIds([]); setRecoveryListError(true); });
     refreshExperimentDashboard();
 
-    // Load recent history from localStorage
-    try {
-      const readList = (key: string): string[] => {
+    const readList = (key: string): string[] => {
+      try {
         const value: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
         return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
-      };
-      setRecentEpisodeIds(readList('al_recent_episodes').slice(0, 5));
-      setRecentExpIds(readList('al_recent_experiments').slice(0, 5));
-    } catch {
-      // ignore storage error
-    }
+      } catch {
+        return [];
+      }
+    };
+    const syncVisits = () => setRecentEpisodeIds(recentVisits(readList('al_recent_episodes')));
+    syncVisits();
+    setRecentExpIds(readList('al_recent_experiments').slice(0, 5));
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === 'al_recent_episodes' || event.key === null) syncVisits();
+    };
+    window.addEventListener('storage', handleStorage);
 
     if (jobId) {
       setActiveTab('experiment');
@@ -656,7 +660,10 @@ export default function App() {
       }
     };
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('storage', handleStorage);
+    };
   }, []);
 
   useEffect(() => {
@@ -667,7 +674,8 @@ export default function App() {
   }, [artifact?.episode.episode_id]);
 
   useEffect(() => {
-    let cancelled = false;
+    if (workspace !== 'runs') return;
+    const controller = new AbortController();
     setEpisodeHistorySummaries(Object.fromEntries(
       recentEpisodeIds.map((id) => [id, { status: 'loading' } satisfies EpisodeHistorySummary]),
     ));
@@ -678,19 +686,19 @@ export default function App() {
           return [id, summarizeEpisode(artifact)] as const;
         }
         try {
-          const response = await fetch(`/api/v1/episodes/${encodeURIComponent(id)}`);
+          const response = await fetch(`/api/v1/episodes/${encodeURIComponent(id)}`, { signal: controller.signal });
           const data = await readEpisode(response, id);
           return [id, summarizeEpisode(data.artifact)] as const;
         } catch {
           return [id, { status: 'error' } satisfies EpisodeHistorySummary] as const;
         }
       }));
-      if (!cancelled) setEpisodeHistorySummaries(Object.fromEntries(entries));
+      if (!controller.signal.aborted) setEpisodeHistorySummaries(Object.fromEntries(entries));
     };
 
     void loadSummaries();
-    return () => { cancelled = true; };
-  }, [recentEpisodeIds, artifact]);
+    return () => controller.abort();
+  }, [recentEpisodeIds, artifact, workspace]);
 
   useEffect(() => {
     setReplayPlaying(false);
@@ -698,7 +706,7 @@ export default function App() {
 
   const addRecentEpisodeId = (id: string) => {
     setRecentEpisodeIds((prev) => {
-      const next = [id, ...prev.filter((item) => item !== id)].slice(0, 5);
+      const next = recentVisits([id, ...prev]);
       try {
         localStorage.setItem('al_recent_episodes', JSON.stringify(next));
       } catch {

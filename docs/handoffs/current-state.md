@@ -1,6 +1,12 @@
 # Current state
 
-更新：2026-11-16。需求唯一来源：`docs/product/requirements.md` **V0.6**。不依赖历史聊天。
+更新：2026-12-15。需求唯一来源：`docs/product/requirements.md` **V0.6**。不依赖历史聊天。
+
+## 2026-12-15 运行记录最近访问上限
+
+按负责人要求，运行记录扩至同一浏览器最近访问的 15 条。参见 `apps/web/src/historySummary.ts` 的 `recentVisits`、`App.tsx` 的 `addRecentEpisodeId` 与 `RunRecords.tsx`。复用旧键，成功读取或运行后按 ID 去重置顶，跨标签页同步。进入记录页才读取摘要，离开时取消请求。旧列表已经移出的 ID 需通过原链接或完整 ID 再次读取。实验最近列表、数据库留存及 API 保持原样。
+
+本地通过前端类型检查、构建、55 项 Node 测试和隔离 Edge 工作区专项 5 项（含代理身份检查）。构建仍有依赖注释与包体积提示。未跑全量门禁，未发起模型推理。
 
 ## 2026-11-16 V0.4 单 Agent 阶段交付
 
