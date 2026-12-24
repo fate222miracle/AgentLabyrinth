@@ -1,6 +1,14 @@
 # Current state
 
-更新：2026-12-18。需求唯一来源：`docs/product/requirements.md` **V0.6**。不依赖历史聊天。
+更新：2026-12-24。需求唯一来源：`docs/product/requirements.md` **V0.6**。不依赖历史聊天。
+
+## 2026-12-24 优化评审与集成交付
+
+[优化评审与优先级](../research/platform-optimization-review-20261212.md)汇总了运行记录、模型准入、预算停止和批次读写的进展。基线为 `139c822`，最近访问改动见 `cdbd9a4`，GridWorld 清单互斥见 `15d7e84`，京东云与预算提示见 `594d52a`。两张界面截图来自隔离模拟环境。此前暂存的独立工作未恢复，本次未发真实模型或 Judge 请求。
+
+Windows 集成检查使用 `uv --cache-dir .uv-cache run --locked python -m scripts.check`。Ruff、Mypy、842 项 Python 测试、22 格固定回归（零退化）、上下文消融、Web 类型检查与构建、56 项 Node 测试通过。首次运行在 npm 审计处退出，Vite 6.4.5 和 semver 6.3.1 分别报告严重和中等风险。审计后的 Edge 测试单独执行，结果以本轮 PR 记录为准。合并前需核对依赖风险与远端 CI。
+
+下一轮产品验收优先用 007、009 和 011 区分工具通信、提交内容、评分和纠错触发次数，并验证断流后用原 ID 只读找回运行。早期记录仍按原评分回放。
 
 ## 2026-12-18 京东云退款审批输入超限
 
