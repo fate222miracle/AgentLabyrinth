@@ -164,11 +164,10 @@ class EpisodeSession:
         self.environment, self.recorder, self.provider = environment, recorder, provider
         self.is_gridworld = recorder.run_config.environment_version == GRIDWORLD_ENVIRONMENT_VERSION
         simulated = agent.model.provider == "fake"
-        self.unknown_price_version = (
-            "deepseek-official-unverified"
-            if agent.model.provider == "deepseek"
-            else "aihubmix-free-unverified"
-        )
+        self.unknown_price_version = {
+            "deepseek": "deepseek-official-unverified",
+            "jdcloud": "jdcloud-unverified",
+        }.get(agent.model.provider, "aihubmix-free-unverified")
         self.budget = BudgetTracker(
             agent.budget,
             task,

@@ -2624,7 +2624,7 @@ export default function App() {
                         <div className="suite-provenance">
                           <strong>{currentSingleModelMeta?.provider === 'fake'
                             ? '离线 Fake 试玩'
-                            : currentSingleModelMeta?.provider === 'deepseek' ? currentSingleModelMeta.name
+                            : currentSingleModelMeta?.provider === 'deepseek' || currentSingleModelMeta?.provider === 'jdcloud' ? currentSingleModelMeta.name
                             : `${currentSingleModelMeta?.name ?? selectedModel} · 实验性真实运行`}</strong>
                           <p>{currentSingleModelMeta?.provider === 'fake'
                             ? `固定路线离线试玩。最多 ${gridworldMaxSteps} 轮、累计 16,000 Token 和 300 秒。`
@@ -2935,7 +2935,9 @@ export default function App() {
                   </div>
                   {artifact ? (
                     <EpisodeSummary artifact={artifact}
-                      explanation={explainFailure(artifact.episode.detail || artifact.evaluation.reason)} />
+                      explanation={explainFailure(artifact.episode.detail || artifact.evaluation.reason, {
+                        used: artifact.episode.token_usage.prompt_tokens, limit: artifact.agent.budget?.max_prompt_tokens,
+                      })} />
                   ) : (
                     <div className="empty-state compact-empty">
                       <div>运行完成后，评测指标与只读 Trace 会显示在这里。</div>

@@ -173,6 +173,7 @@ class AIHubMixModelProvider(ModelProvider):
 
     provider_name = "aihubmix"
     unknown_price_version = "aihubmix-free-unverified"
+    preserve_message_unicode = False
 
     def __init__(
         self,
@@ -196,9 +197,15 @@ class AIHubMixModelProvider(ModelProvider):
             return self._api_key
         return get_aihubmix_api_key()
 
+    def _message_json(self, value: object, *, arguments: bool = False) -> str:
+        # These JSON strings become model input after the HTTP envelope is decoded.
+        if self.preserve_message_unicode:
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        compact = self._compact_message_json and not arguments
+        return json.dumps(value, separators=(",", ":") if compact else None)
+
     def _format_messages(self, messages: list[Message]) -> list[dict[str, Any]]:
         """Format domain Message list into OpenAI Chat Completions message dicts."""
-        separators = (",", ":") if self._compact_message_json else None
         formatted: list[dict[str, Any]] = []
         for msg in messages:
             if msg.role == "tool":
@@ -206,7 +213,7 @@ class AIHubMixModelProvider(ModelProvider):
                     {
                         "role": "tool",
                         "tool_call_id": msg.tool_call_id or "call_default",
-                        "content": json.dumps(msg.content, separators=separators)
+                        "content": self._message_json(msg.content)
                         if not isinstance(msg.content, str)
                         else msg.content,
                     }
@@ -221,7 +228,7 @@ class AIHubMixModelProvider(ModelProvider):
                             "type": "function",
                             "function": {
                                 "name": tc.name,
-                                "arguments": json.dumps(tc.arguments)
+                                "arguments": self._message_json(tc.arguments, arguments=True)
                                 if not isinstance(tc.arguments, str)
                                 else tc.arguments,
                             },
@@ -230,7 +237,7 @@ class AIHubMixModelProvider(ModelProvider):
                     ]
                 else:
                     item["content"] = (
-                        json.dumps(msg.content, separators=separators)
+                        self._message_json(msg.content)
                         if not isinstance(msg.content, str) and msg.content is not None
                         else (msg.content or "")
                     )
@@ -239,7 +246,7 @@ class AIHubMixModelProvider(ModelProvider):
                 formatted.append(
                     {
                         "role": msg.role,
-                        "content": json.dumps(msg.content, separators=separators)
+                        "content": self._message_json(msg.content)
                         if not isinstance(msg.content, str)
                         else msg.content,
                     }
@@ -274,12 +281,13 @@ class AIHubMixModelProvider(ModelProvider):
             url,
             data=data,
             headers={
-                "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
                 "User-Agent": "AgentLabyrinth-M1/0.1",
             },
             method="POST",
         )
+        # Do not forward the provider credential to a redirect target.
+        req.add_unredirected_header("Authorization", f"Bearer {api_key}")
 
         try:
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:
