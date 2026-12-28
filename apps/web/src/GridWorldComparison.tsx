@@ -93,7 +93,7 @@ function Pair({ rows: [a, b], models }: { rows: [Row, Row]; models: ModelOption[
 }
 
 export function GridWorldComparison({ meta, refreshing }: { meta: MetaResponse | null; refreshing: boolean }) {
-  const models = meta?.models ?? [];
+  const models = meta?.models.filter(m => m.provider !== 'jdcloud') ?? [];
   const [items, setItems] = useState<Row[] | null>(null);
   const [error, setError] = useState(false);
   const [skipped, setSkipped] = useState(0);
