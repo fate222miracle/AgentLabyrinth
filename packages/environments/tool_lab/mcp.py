@@ -3,11 +3,15 @@
 import asyncio
 import json
 import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
+import httpx2
 from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -176,8 +180,20 @@ def get_episode_order_note(
         ) from None
 
 
+@asynccontextmanager
+async def local_mcp_client(url: str = MCP_URL, *, read_timeout: int = 5) -> AsyncIterator[Client]:
+    """Keep the fixed loopback transport independent of external model proxy settings."""
+    if url not in (MCP_URL, MCP_DISCONNECTED_URL):
+        raise ValueError("Only the fixed local MCP endpoints are allowed")
+    # Keep the locked SDK's HTTP defaults and its separate per-request MCP deadline.
+    async with httpx2.AsyncClient(trust_env=False, timeout=httpx2.Timeout(30, read=300)) as http:
+        transport = streamable_http_client(url, http_client=http)
+        async with Client(transport, read_timeout_seconds=read_timeout) as client:
+            yield client
+
+
 async def _call_remote(name: str, arguments: dict[str, Any], url: str) -> dict[str, JsonValue]:
-    async with Client(url, read_timeout_seconds=5) as client:
+    async with local_mcp_client(url) as client:
         result = await client.call_tool(name, arguments)
     if result.is_error or not isinstance(result.structured_content, dict):
         raise ValueError("MCP tool returned an error")

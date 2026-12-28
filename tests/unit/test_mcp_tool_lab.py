@@ -1,6 +1,7 @@
 """The remote adapter preserves ToolLab evidence and failure boundaries."""
 
 import asyncio
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,7 +10,14 @@ from mcp import Client, MCPError
 from mcp.types import TextResourceContents
 
 from packages.domain.models import TaskSpec, ToolCall
-from packages.environments.tool_lab.mcp import MCPToolLabEnvironment, read_document, server
+from packages.environments.tool_lab.mcp import (
+    MCP_DISCONNECTED_URL,
+    MCP_URL,
+    MCPToolLabEnvironment,
+    local_mcp_client,
+    read_document,
+    server,
+)
 
 TASK = TaskSpec.model_validate_json(
     (
@@ -79,3 +87,36 @@ def test_sdk_discovers_and_reads_only_the_fixed_resource() -> None:
             assert reply.structured_content == read_document("order-status-007", "DOC-007")
 
     asyncio.run(verify())
+
+
+@pytest.mark.parametrize("url", [MCP_URL, MCP_DISCONNECTED_URL])
+def test_loopback_ignores_environment_proxy_without_changing_it(url: str) -> None:
+    """The local client owns its HTTP connection, even on a proxied desktop."""
+    proxy = "http://127.0.0.1:12345"
+
+    async def connect() -> None:
+        with (
+            patch.dict(os.environ, HTTP_PROXY=proxy, NO_PROXY=""),
+            patch("packages.environments.tool_lab.mcp.streamable_http_client") as stream,
+            patch("packages.environments.tool_lab.mcp.Client") as sdk,
+        ):
+            async with local_mcp_client(url, read_timeout=1):
+                http = stream.call_args.kwargs["http_client"]
+                assert not http.trust_env and not http.is_closed
+                stream.assert_called_once_with(url, http_client=http)
+                sdk.assert_called_once_with(stream.return_value, read_timeout_seconds=1)
+                assert os.environ["HTTP_PROXY"] == proxy and not os.environ["NO_PROXY"]
+            assert http.is_closed
+
+    asyncio.run(connect())
+
+
+def test_local_mcp_transport_rejects_unlisted_endpoint() -> None:
+    """The proxy exception must never apply to an arbitrary remote service."""
+
+    async def connect() -> None:
+        async with local_mcp_client("https://example.com/mcp"):
+            pytest.fail("unexpected connection")
+
+    with pytest.raises(ValueError, match="fixed local"):
+        asyncio.run(connect())
