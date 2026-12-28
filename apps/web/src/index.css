@@ -2639,6 +2639,19 @@ button:focus-visible,
 .saved-run-context { color: var(--text-secondary); font-size: .875rem; overflow-wrap: anywhere; }
 .episode-detail-navigation { display: flex; gap: 1rem; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border-color); }
 .episode-detail-navigation nav { display: flex; gap: 1.5rem; }
+.episode-detail-navigation .gridworld-modes { flex-wrap: wrap; row-gap: 0; }
+.windpost-viewer {
+  display: block;
+  width: 100%;
+  height: clamp(560px, 72dvh, 1000px);
+  border: 0;
+  border-radius: 16px;
+  background: #364a65;
+}
+@media (max-width: 510px) {
+  .episode-detail-navigation .gridworld-modes { width: 100%; justify-content: space-between; column-gap: .25rem; }
+  .gridworld-modes button { padding-inline: 0; }
+}
 .episode-detail-navigation button { min-height: 44px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-secondary); font: 600 .875rem/1.25rem var(--font-sans); cursor: pointer; }
 .episode-detail-navigation button.active { color: var(--text-primary); border-bottom-color: var(--brand-action); }
 .library-toolbar, .records-toolbar { display: flex; gap: 1rem; align-items: end; flex-wrap: wrap; padding: 0 0 1rem; }

@@ -2,6 +2,12 @@
 
 更新日期 2026-12-28。需求唯一来源为 `docs/product/requirements.md` **V0.6**。
 
+## 2026-12-28 风邮岛进入 GridWorld
+
+打开 `/gridworld/windpost`，或从「GridWorld → 风邮岛」进入。场景单独加载，不启动 Agent，不生成 Episode。原 GLB 原样移动至 `apps/web/windpost`，查看器与离线打包共用源码。站位、可编辑工程、[离线生成和验收说明](../../assets/windpost-island/README.md) 仍在原目录。Docker 构建上下文已包含新入口，未重建容器。
+
+本机 Web 类型检查、生产构建、71 项 Node 测试和 8 项 Edge 检查通过（gridworld、windpost 及服务身份检查）。Edge 另验离线版、主站与雾港互切、全屏和 320 至 1440 像素布局。开发与生产预览直达页均可加载九个视角。未请求真实模型，未跑整套浏览器或后端回归。构建仍提示大分包和依赖注解。
+
 ## 2026-12-28 双机整合 · 开发分支 codex/home-integration
 
 从工位 `ba3aecf` 接续，保留多 Agent、审批、雾港、京东云路由和第 9 阶段隔离试验。家里分支补入可取消的请求排队、MCP 回环连接隔离、任务目录与只读诊断、批次历史回归及[风邮岛](../../assets/windpost-island/README.md)。交接、失败记录和复现见[双机接续](workstation-sync.md)。主站执行链与第 9 阶段验收状态不变。下方两台电脑早期记录分别反映整合前的状态。

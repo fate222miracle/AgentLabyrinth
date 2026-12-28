@@ -1,5 +1,9 @@
 # 风邮岛 V4 · 暮色归航
 
+日常使用时，在平台选择 **GridWorld → 风邮岛**，或进入 `/gridworld/windpost`。进入后才加载约 21 MB 的模型。全屏按钮位于右侧，可按 Esc 返回。这里播放场景自带的动画，不启动 Agent，也不写入运行记录。
+
+开发服务器和生产构建共用 [Web 查看器与 GLB](../../apps/web/windpost/)。Blender 工程、站位清单和渲染图仍在本目录。下列步骤仅在需要单文件离线版时使用。
+
 在仓库根目录运行 `npm --prefix apps/web ci` 安装锁定依赖，再运行 `node assets/windpost-island/prepare.cjs`。双击生成的 `artifacts/windpost-island/Island.html`，用支持 WebGL 2 的浏览器离线打开。页面内嵌 GLB、海水贴图与查看器，可单独复制。Compare.html 需要同目录的 Before.png 和 04_Polar_Relay.png。
 
 ![全岛暮色](04_Polar_Relay.png)

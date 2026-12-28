@@ -95,6 +95,9 @@ export default defineConfig(({ command }) => {
   return {
     define: { __FOG_HARBOR_ENABLED__: JSON.stringify(Boolean(directory)) },
     plugins: directory ? [react(), localHarbor(directory)] : [react()],
+    build: {
+      rollupOptions: { input: ['index.html', 'windpost/index.html'] },
+    },
     server: {
     host: directory ? '127.0.0.1' : '0.0.0.0',
     port: 5173,

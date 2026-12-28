@@ -1,6 +1,7 @@
 import * as T from 'three'
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js'
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js'
+import model from './04_Polar_Relay.glb?url'
 const w=document.querySelector('#world'),loading=document.querySelector('#loading')
 const presets=[
  ['全岛',[0,2.38,0],[4.95,24.6,32],54.6,42.17],
@@ -13,7 +14,25 @@ const presets=[
  ['风车坡',[-13.84,4.841,-4.55],[-4,8,15],14.56,11.17],["灯塔",[17,3.53,11.3],[-10,7,12],11.2,10.74]]
 const scene=new T.Scene(),cam=new T.OrthographicCamera(-20,20,20,-20,.1,250)
 const canvas=document.createElement('canvas')
-if(!canvas.getContext('webgl2',{alpha:true,antialias:true,powerPreference:'high-performance'}))loading.textContent='浏览器未启用 WebGL 2，请用 Blender 查看模型或打开 PNG 预览。'
+if(!canvas.getContext('webgl2',{alpha:true,antialias:true,powerPreference:'high-performance'})){
+ loading.textContent='请在浏览器中启用硬件加速和 WebGL 2，再刷新页面。'
+ document.querySelectorAll('aside,footer,#light').forEach(el=>el.remove())
+ throw new Error('WebGL 2 unavailable')
+}
+const expand=document.querySelector('#expand')
+expand.hidden=!document.fullscreenEnabled
+expand.onclick=async()=>{
+ try{
+  if(document.fullscreenElement)await document.exitFullscreen()
+  else await document.documentElement.requestFullscreen()
+ }catch{expand.hidden=true}
+}
+document.addEventListener('fullscreenchange',()=>{
+ const full=Boolean(document.fullscreenElement)
+ expand.setAttribute('aria-pressed',String(full))
+ expand.title=full?'退出全屏':'全屏'
+ expand.setAttribute('aria-label',expand.title)
+})
 const engine=new T.WebGLRenderer({canvas,antialias:true,alpha:true,powerPreference:'high-performance'})
 engine.setPixelRatio(Math.min(devicePixelRatio,1.5))
 engine.shadowMap.enabled=true;engine.shadowMap.type=T.PCFSoftShadowMap
@@ -214,14 +233,12 @@ proxy.onclick=()=>{
  show=!show;slots.forEach(o=>o.visible=show)
  proxy.setAttribute('aria-pressed',show);proxy.textContent=show?'隐藏机器人':'显示机器人';render()
 }
-const el=document.querySelector('#asset')
-let bytes=atob(el.textContent.trim());el.remove()
-const binary=new Uint8Array(bytes.length)
-for(let i=0;i<bytes.length;i++)binary[i]=bytes.charCodeAt(i)
-bytes=''
-new GLTFLoader().parse(binary.buffer,'',g=>{
+// Vite serves a hashed URL. The single-file offline build embeds the same GLB as bytes.
+const loader=new GLTFLoader()
+const island=typeof model==='string'?loader.loadAsync(model):loader.parseAsync(model.buffer,'')
+island.then(g=>{
  g.scene.traverse(o=>{
-  if(o.name.includes('SLOT'))slots.push(o)
+  if(o.name.includes('SLOT')){slots.push(o);o.visible=show}
   if(o.isMesh){lightMaterial(o.material);o.castShadow=!o.parent?.name.includes('Sea');o.receiveShadow=true}
  })
  if(slots.length!==9)console.warn('Slots',slots.length)
@@ -234,4 +251,11 @@ new GLTFLoader().parse(binary.buffer,'',g=>{
  mix.update(0)
  if(!g.animations.length)console.error('Missing motion')
  ready=true;loading.remove();go(active,true);sync()
-},e=>{loading.textContent='读取失败，请直接打开 04_Polar_Relay.glb';console.error(e)})
+}).catch(()=>{
+ loading.textContent='风邮岛加载失败，请检查网络后重试。'
+ const retry=document.createElement('button')
+ retry.textContent='重新加载'
+ retry.style.background='#28494e'
+ retry.onclick=()=>location.reload()
+ loading.append(retry)
+})

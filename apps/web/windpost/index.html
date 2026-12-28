@@ -33,13 +33,20 @@ p{display:inline-block;background:#213841cd;padding:4px 11px;border-radius:16px;
 @media(max-width:810px){nav{grid-template-columns:repeat(3,1fr)}nav button{padding:9px}}
 @media(max-width:720px){#light{left:4vw;top:calc(4vh + 56px);transform:none;padding:3px}#light button{padding:8px 11px;font-size:12px}}
 @media(max-width:510px){#light{top:calc(4vh + 43px)}#light button{padding:7px 10px}}
-@media(max-width:350px){aside{top:2vh}header{display:none}#light{top:calc(2vh + 48px);left:auto;right:3vw}}
+@media(max-width:350px){aside{top:2vh}header{display:none}#light{top:calc(2vh + 48px)}}
 @media(max-height:540px){#light{top:12px}nav{display:flex;min-width:0}nav button{font-size:12px;padding:8px 6px}body.detail header{display:none}}
 @media(max-height:540px) and (max-width:720px){#light{top:12px}header{display:none}nav{display:grid;grid-template-columns:repeat(5,1fr)}}
+#expand{position:fixed;right:4vw;bottom:3.1vh;background:#192d40df;padding:11px;line-height:0}
+#expand svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+#expand[aria-pressed=true]{color:#f1cf91}
+@media(max-width:1080px){#expand{bottom:auto;top:calc(4vh + 58px)}}
+@media(max-width:510px) and (max-height:540px){#light{top:64px}nav{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:510px){#loading{width:max-content;max-width:85vw;font-size:15px}}
 </style><div id="twilight"></div>
 <div id="world"></div>
 <header><h1>风邮岛</h1><small>LAST LIGHT</small></header>
 <div id="light" role="group" aria-label="光照"><button aria-pressed="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg>白昼</button><button aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M10 2.5A9.5 9.5 0 1 0 21.5 14 9 9 0 0 1 10 2.5Z"/></svg>暮色</button></div><aside><button id="motion">暂停动效</button><button id="proxy" aria-pressed="true">隐藏机器人</button><button id="reset">复位</button></aside>
 <footer><p>拖动旋转　·　滚轮缩放　·　右键平移</p><nav aria-label="观察位置"></nav></footer>
 <div id="loading" role="status">正在展开海岛…</div>
-<script id="asset" type="application/octet-stream">[MODEL]</script><script>[JS]</script></html>
+<button id="expand" aria-label="全屏" title="全屏" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button>
+<script type="module" src="./island.js"></script></html>

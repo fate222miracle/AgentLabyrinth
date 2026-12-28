@@ -14,6 +14,8 @@ npm --prefix apps/web ci
 node assets/windpost-island/prepare.cjs
 ~~~
 
+风邮岛现在可直接从 GridWorld 进入，地址为 `/gridworld/windpost`。最后一条命令仅用于额外生成可复制的离线网页。网页端和离线版共用 `apps/web/windpost` 下的模型与查看器。
+
 保留工位分支的审批幂等、京东云分线路请求、GridWorld 恢复和协作工作区。只读回查沿用同一浏览历史项的 pendingEpisode，收到 ID 后加入最近访问，回查会验证已收到的事件前缀。流程图显示已归档的证据和规则版本，模型预算提示保留归档用量。数据库回读在没有旧 JSON 时仍核对单独注入的数据来源。两机的迷宫尤诺模型字节一致。风邮岛是独立预演，生成的网页在 `artifacts/windpost-island`。原有雾港入口保持。
 
 工位 ADR-053 继续用于模拟写入审批。家里的评分输入提案改为 [ADR-067](../adr/ADR-067-tool-lab-evaluation-input.md)，仍为 Proposed。第 9 阶段尚未验收，当前不切换主站执行方式。下轮先按任务表复核历史查询 P95。

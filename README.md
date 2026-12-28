@@ -117,7 +117,7 @@ uv run --locked python -m scripts.benchmark_batch_reads
 
 ## 独立场景预览
 
-[风邮岛 · 暮色归航](assets/windpost-island/README.md) 提供 Blender 工程、动画 GLB、离线查看器和九个换角位。它与雾港的任务执行和回放相互独立。
+打开 **GridWorld → 风邮岛**（`/gridworld/windpost`）即可全屏探索[风邮岛 · 暮色归航](assets/windpost-island/README.md)。九个视角支持昼夜切换和暂停。场景按需加载，与雾港的任务执行和回放相互独立。
 
 ## 文档与贡献
 

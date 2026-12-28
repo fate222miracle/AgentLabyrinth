@@ -3,7 +3,7 @@ import { ProductNavigation } from './ProductNavigation';
 import { InteractiveEpisode } from './InteractiveEpisode';
 import { TaskLibrary } from './TaskLibrary';
 import { RunRecords } from './RunRecords';
-import { areaFor, canonicalLocation, cooperativePath, harborPath, routeParams, sectionFor, workspaceFor, type WorkspaceArea, type EpisodeSection } from './workspaceNavigation';
+import { areaFor, canonicalLocation, cooperativePath, harborPath, windpostPath, routeParams, sectionFor, workspaceFor, type WorkspaceArea, type EpisodeSection } from './workspaceNavigation';
 import { taskDescription, taskTitle, taskCategoryLabels } from './taskPresentation';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { explainFailure, changedStateFields, groupTraceByStep, isUnrecoveredToolFailure, keyFields, toolFeedbackFields, stepOutcome, stepTitle } from './traceSteps';
@@ -426,7 +426,7 @@ export default function App() {
     window.history[replace ? 'replaceState' : 'pushState']({}, '', url.toString());
   };
 
-  const navigateWorkspace = (area: WorkspaceArea | 'experiment-new' | 'cooperative' | 'harbor', harborRunId?: string) => {
+  const navigateWorkspace = (area: WorkspaceArea | 'experiment-new' | 'cooperative' | 'harbor' | 'windpost', harborRunId?: string) => {
     if (isLoading && loadingActivity === 'run' && !activeJobId) return;
     pageRequests.current.begin();
     if (loadingActivity === 'history') finishLoading();
@@ -434,9 +434,9 @@ export default function App() {
     setSingleConfigOpen(false);
     setReplayPlaying(false);
     const url = new URL(window.location.origin);
-    if (area === 'workbench' || area === 'gridworld' || area === 'cooperative' || area === 'harbor') {
-      url.pathname = area === 'harbor' ? harborPath
-        : area === 'cooperative' ? cooperativePath : area === 'gridworld' ? '/gridworld' : '/workbench';
+    if (area === 'workbench' || area === 'gridworld' || area === 'cooperative' || area === 'harbor' || area === 'windpost') {
+      url.pathname = { workbench: '/workbench', gridworld: '/gridworld', cooperative: cooperativePath,
+        harbor: harborPath, windpost: windpostPath }[area];
       if (area === 'workbench') url.searchParams.set('mode', 'single');
       if (area === 'harbor' && harborRunId) url.searchParams.set('harbor_run', harborRunId);
       setArtifact(null);
@@ -626,7 +626,7 @@ export default function App() {
     const readLocation = () => {
       const url = new URL(window.location.href);
       const current = workspaceFor(url);
-      if (current !== 'cooperative' && current !== 'harbor') return url;
+      if (current !== 'cooperative' && current !== 'harbor' && current !== 'windpost') return url;
       const canonical = canonicalLocation(url);
       if (canonical.href !== url.href) window.history.replaceState(window.history.state, '', canonical);
       return canonical;
@@ -2068,10 +2068,10 @@ export default function App() {
           <div>
             <div className="page-eyebrow">Agent 评测工作台</div>
             <h1 id="page-title">
-              {workspace === 'harbor' ? '雾港共营 · 第一班船' : workspace === 'cooperative' ? 'GridWorld 协作任务' : isGridWorldWorkspace ? artifact ? 'GridWorld 运行详情' : 'GridWorld' : workspace === 'tasks' ? '选择下一项探索' : workspace === 'runs' ? '运行记录' : workspace === 'experiments' ? '实验中心' : activeTab === 'experiment' ? experiment ? '对照实验结果' : '比较策略差异' : artifact ? '运行详情' : liveRun ? 'Agent 正在执行' : '运行一个 Agent 任务'}
+              {workspace === 'windpost' ? '风邮岛 · 暮色归航' : workspace === 'harbor' ? '雾港共营 · 第一班船' : workspace === 'cooperative' ? 'GridWorld 协作任务' : isGridWorldWorkspace ? artifact ? 'GridWorld 运行详情' : 'GridWorld' : workspace === 'tasks' ? '选择下一项探索' : workspace === 'runs' ? '运行记录' : workspace === 'experiments' ? '实验中心' : activeTab === 'experiment' ? experiment ? '对照实验结果' : '比较策略差异' : artifact ? '运行详情' : liveRun ? 'Agent 正在执行' : '运行一个 Agent 任务'}
             </h1>
             <p>
-              {workspace === 'harbor' ? '回放三名经营者在港口的九班决策。' : workspace === 'cooperative' ? '用同一份冷链订单比较单 Agent 与双 Agent 的执行过程。' : isGridWorldWorkspace ? '在局部视野内探索地图，拾取钥匙，开启门并抵达目标。' : workspace === 'tasks' ? '浏览任务目标、交付要求与工具能力，再进入工作台配置。' : workspace === 'runs' ? '找到本机最近访问的任务，核查结果与执行依据。' : workspace === 'experiments' ? '从同一配置中选择两局，比较模型的迷宫路线、用量和耗时。' : activeTab === 'experiment'
+              {workspace === 'windpost' ? '自由探索九处岛屿风景。场景预览不调用模型。' : workspace === 'harbor' ? '回放三名经营者在港口的九班决策。' : workspace === 'cooperative' ? '用同一份冷链订单比较单 Agent 与双 Agent 的执行过程。' : isGridWorldWorkspace ? '在局部视野内探索地图，拾取钥匙，开启门并抵达目标。' : workspace === 'tasks' ? '浏览任务目标、交付要求与工具能力，再进入工作台配置。' : workspace === 'runs' ? '找到本机最近访问的任务，核查结果与执行依据。' : workspace === 'experiments' ? '从同一配置中选择两局，比较模型的迷宫路线、用量和耗时。' : activeTab === 'experiment'
                 ? '固定任务、模型、种子与预算，每次比较上下文、恢复策略或 Runtime 中的一项。'
                 : '运行一个任务，核查评测结论、环境状态与完整 Trace。'}
             </p>
@@ -2082,7 +2082,7 @@ export default function App() {
         </section>
 
         {areaFor(workspace) === 'gridworld' && <div className="episode-detail-navigation">
-          <nav aria-label="GridWorld 模式">
+          <nav aria-label="GridWorld 模式" className="gridworld-modes">
             <button type="button" className={isGridWorldWorkspace ? 'active' : ''} aria-pressed={isGridWorldWorkspace}
               disabled={isLoading && loadingActivity === 'run' && !activeJobId}
               onClick={() => { if (!isGridWorldWorkspace) navigateWorkspace('gridworld'); }}>单人迷宫</button>
@@ -2092,11 +2092,14 @@ export default function App() {
             {fogHarborAvailable && <button type="button" className={workspace === 'harbor' ? 'active' : ''}
               aria-pressed={workspace === 'harbor'} disabled={isLoading && loadingActivity === 'run' && !activeJobId}
               onClick={() => { if (workspace !== 'harbor') navigateWorkspace('harbor'); }}>雾港共营</button>}
+            <button type="button" className={workspace === 'windpost' ? 'active' : ''}
+              aria-pressed={workspace === 'windpost'} disabled={isLoading && loadingActivity === 'run' && !activeJobId}
+              onClick={() => { if (workspace !== 'windpost') navigateWorkspace('windpost'); }}>风邮岛</button>
           </nav>
         </div>}
 
         {/* Error Alert Box */}
-        {recoveryListError && (
+        {workspace !== 'windpost' && recoveryListError && (
           <p className="inline-note" role="status">待恢复记录读取失败，列表可能不完整。请刷新页面重新读取。</p>
         )}
         {errorMsg && (
@@ -2105,7 +2108,7 @@ export default function App() {
             <div>{errorMsg}</div>
           </div>
         )}
-        {(metadataError || upstreamUnavailable || missingSources.length > 0) && (
+        {workspace !== 'windpost' && (metadataError || upstreamUnavailable || missingSources.length > 0) && (
           <div className={metadataError || upstreamUnavailable ? 'alert-box alert-error' : 'alert-box model-catalog-caution'}
             role="status">
             <span className="alert-label">
@@ -2162,6 +2165,8 @@ export default function App() {
           disabled={isLoading && loadingActivity === 'run' && !activeJobId}
           onOpen={id => navigateWorkspace('harbor', id)} />}
         {workspace === 'cooperative' && <CooperativeComparison deepseekModel={meta?.models.find(model => model.provider === 'deepseek')?.id} />}
+        {workspace === 'windpost' && <iframe className="windpost-viewer" title="风邮岛三维场景"
+          src="/windpost/index.html" allowFullScreen />}
         {workspace === 'harbor' && <FogHarborReplay
           key={harborId ?? 'new-harbor-run'} runId={harborId}
           onStart={id => navigateWorkspace('harbor', id)} onBack={() => navigateWorkspace('runs')} />}
