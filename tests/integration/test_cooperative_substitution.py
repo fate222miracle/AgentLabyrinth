@@ -657,6 +657,8 @@ def test_cli_pair_compare_and_replay_for_substitution(tmp_path: Path) -> None:
     pair_proc = subprocess.run(
         [
             sys.executable,
+            "-X",
+            "utf8",
             "-m",
             "scripts.cooperative_handoff",
             "pair",
@@ -666,7 +668,7 @@ def test_cli_pair_compare_and_replay_for_substitution(tmp_path: Path) -> None:
             str(tmp_path),
         ],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=True,
     )
     pair_out = json.loads(pair_proc.stdout)
@@ -685,6 +687,8 @@ def test_cli_pair_compare_and_replay_for_substitution(tmp_path: Path) -> None:
     cmp_proc = subprocess.run(
         [
             sys.executable,
+            "-X",
+            "utf8",
             "-m",
             "scripts.cooperative_handoff",
             "compare",
@@ -692,7 +696,7 @@ def test_cli_pair_compare_and_replay_for_substitution(tmp_path: Path) -> None:
             team_path,
         ],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=True,
     )
     cmp_out = json.loads(cmp_proc.stdout)
@@ -702,6 +706,8 @@ def test_cli_pair_compare_and_replay_for_substitution(tmp_path: Path) -> None:
     rep_proc = subprocess.run(
         [
             sys.executable,
+            "-X",
+            "utf8",
             "-m",
             "scripts.cooperative_handoff",
             "replay",
@@ -712,7 +718,7 @@ def test_cli_pair_compare_and_replay_for_substitution(tmp_path: Path) -> None:
             "5",
         ],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=True,
     )
     rep_out = json.loads(rep_proc.stdout)

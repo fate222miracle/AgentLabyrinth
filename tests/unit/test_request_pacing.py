@@ -117,7 +117,7 @@ def test_waiting_requests_do_not_starve_other_providers_or_reserve_future_slots(
             await asyncio.sleep(0)
             assert len(pacer._waiting) == len(jobs)
             async with asyncio.timeout(3):
-                await direct.generate([], [], ModelConfig(provider="deepseek", model="fixture"))
+                await direct.generate([], [], ModelConfig(provider="deepseek", model=direct._model))
         finally:
             for job in jobs:
                 job.cancel()

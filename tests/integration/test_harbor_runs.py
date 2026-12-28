@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from apps.api import harbor
 from apps.api.main import app
+from packages.environments.harbor import NAMES, Voyage, example_intents
 
 
 def test_offline_launch_is_idempotent_and_publishes_a_replay(
@@ -130,11 +131,11 @@ def test_new_run_preserves_partial_archive(
 
 
 def test_archive_preserves_dialogue_with_angle_bracket(tmp_path: Path) -> None:
-    voyage = harbor.Voyage()
+    voyage = Voyage()
     dialogue = "1 < 2"
-    for shift, intent in enumerate(harbor.example_intents()):
+    for shift, intent in enumerate(example_intents()):
         if shift == 0:
-            intent[harbor.NAMES[0]]["say"] = dialogue
+            intent[NAMES[0]]["say"] = dialogue
         voyage.settle(shift, intent)
     state = harbor.HarborSnapshot(id=uuid4(), owner=uuid4())
     harbor._publish(tmp_path, state, voyage, "<!--REPLAY-->")
