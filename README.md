@@ -21,7 +21,7 @@ AgentLabyrinth 是一个在本机运行的 Agent 测试台。逐步查看 Agent 
 需要 **Python 3.12**、[uv](https://docs.astral.sh/uv/) 和 **Node.js 22.21+**。第一次运行使用 Fake 模型，无需 API Key。
 
 ~~~bash
-git clone https://github.com/fate222miracle/AgentLabyrinth.git
+git clone -b codex/stage9-workstation-20261228 https://github.com/fate222miracle/AgentLabyrinth.git
 cd AgentLabyrinth
 uv sync --locked
 npm --prefix apps/web ci
@@ -46,7 +46,7 @@ npm --prefix apps/web run dev -- --host 127.0.0.1 --port 5173 --strictPort
 
 参考 [.env.example](.env.example) 在仓库根目录创建 `.env`。使用 DeepSeek 官方接口时填写 `DEEPSEEK_API_KEY`，使用 AIHubMix 时填写 `AIHUBMIX_API_KEY`。只需填写自己使用的服务。
 
-使用京东云时，保留示例中的 `JDCLOUD_BASE_URL` 和 `JDCLOUD_MODEL`，填写 `JDCLOUD_API_KEY`。目前支持 `deepseek-v4.1-flash-1214-a`。重启 API 并刷新页面后，手动选择 **DeepSeek V4.1 Flash · 京东云 · 可能计费**。目录只检查配置，实际可用性及费用以京东云账户为准。
+使用京东云时，保留示例中的 `JDCLOUD_BASE_URL` 和 `JDCLOUD_MODEL`，填写 `JDCLOUD_API_KEY`。重启 API 并刷新页面后，可手动选择 **京东云 · deepseek-v4.1-flash-1214-a** 或目录中其他已配置的线路。目录只检查配置，实际可用性及费用以京东云账户为准。
 
 用以下命令启动或重启 API。
 
@@ -78,4 +78,4 @@ $episode.artifact.evaluation
 - [贡献指南与质量检查](CONTRIBUTING.md)
 - [反馈问题](https://github.com/fate222miracle/AgentLabyrinth/issues)
 
-**开发预览** · 工具审批和多 Agent 冷链协作属于后续开发版本。进度见 [项目记录](docs/handoffs/current-state.md)。
+本开发分支包含工具审批、双 Agent 冷链协作和三 Agent 雾港。参见[双机接续与雾港启动](docs/handoffs/workstation-sync.md)和[架构优化进度](docs/tasks/async-execution-roadmap.md)。
