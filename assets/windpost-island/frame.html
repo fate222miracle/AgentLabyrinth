@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>风邮岛 · 暮色归航</title>
+<style>
+*{box-sizing:border-box}
+body{font:15px system-ui,"Microsoft YaHei",sans-serif;color:#fff4db;background:radial-gradient(ellipse at center,#94a6a5 6%,#617880 53%,#3b535e 100%);height:100dvh;margin:0;overflow:hidden}
+#world,canvas{width:100%;height:100%;display:block;touch-action:none}
+header{position:fixed;left:4vw;top:4vh;pointer-events:none}
+body.detail header{padding:8px 15px;border-radius:18px;background:#203339dc}body.detail h1{font-size:19px}body.detail small{display:none}h1{font-weight:840;font-size:clamp(24px,2.4vw,39px);margin:0;letter-spacing:.12em}
+small{display:block;color:#e3e9e2;font-weight:700;letter-spacing:.19em;font-size:11px;margin-top:4px}
+aside,nav{display:flex;align-items:center;padding:6px;border-radius:24px;background:rgba(29,47,53,.88);backdrop-filter:blur(14px);box-shadow:0 8px 27px #22436718;border:1px solid #ffffff29}
+aside{position:fixed;top:4vh;right:4vw}
+button{border:0;background:none;border-radius:18px;color:#eceadf;cursor:pointer;transition:background .22s,color .22s;font:600 14px/1 system-ui,"Microsoft YaHei",sans-serif;padding:12px 18px;white-space:nowrap}
+button:hover{background:#46606a}
+button[aria-pressed=true]{color:#263737;background:#f1cf91}
+#proxy[aria-pressed=true]{background:#43635f;color:#fff5e2}
+footer{position:fixed;bottom:3.1vh;left:50%;transform:translateX(-50%);text-align:center}
+p{display:inline-block;background:#213841cd;padding:4px 11px;border-radius:16px;color:#e6e7df;margin:0 0 9px;font-size:12px;letter-spacing:.07em;text-shadow:none}
+#loading{color:#28494e;position:fixed;left:50%;top:45%;transform:translateX(-50%);font-size:18px;font-weight:600;padding:14px;border-radius:20px;background:#fff}
+@media(max-width:810px){nav{display:grid;grid-template-columns:repeat(4,1fr);min-width:83vw}nav button{padding:11px 8px}button{padding:11px 12px;font-size:13px}small{font-size:9px}p{font-size:11px}}
+@media(max-height:540px){footer{bottom:8px}p,small{display:none}header,aside{top:12px}button{padding:8px 12px}}
+#motion[aria-pressed]{background:transparent;color:#f4d7a6}
+#motion:hover{background:#475f61}
+@media(max-width:510px){aside{right:3vw;padding:3px}aside button{font-size:12px;padding:10px 7px}h1,body.detail h1{font-size:18px}small{font-size:8px}body.detail header{padding:6px}nav{min-width:90vw}nav button{font-size:12px;padding:12px 4px}}
+@media(max-width:350px){aside{top:9vh}header{top:2vh}small{display:none}}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+#twilight{position:fixed;inset:0;pointer-events:none;z-index:-1;background:radial-gradient(ellipse at 33% 25%,#b18478 0%,#65657a 26%,#364a65 58%,#142840 95%)}
+#light{position:fixed;top:4vh;left:50%;transform:translateX(-50%);background:#192d40cd;border:1px solid #ffffff29;border-radius:24px;display:flex;padding:5px}
+#light button{display:flex;align-items:center;gap:6px}
+#light svg{width:17px;height:17px;stroke:currentColor;stroke-linecap:round;fill:none;stroke-width:1.65}
+@media(max-width:980px){#light{left:34%}nav button{padding:11px 10px}}
+@media(max-width:810px){nav{grid-template-columns:repeat(3,1fr)}nav button{padding:9px}}
+@media(max-width:720px){#light{left:4vw;top:calc(4vh + 56px);transform:none;padding:3px}#light button{padding:8px 11px;font-size:12px}}
+@media(max-width:510px){#light{top:calc(4vh + 43px)}#light button{padding:7px 10px}}
+@media(max-width:350px){aside{top:2vh}header{display:none}#light{top:calc(2vh + 48px);left:auto;right:3vw}}
+@media(max-height:540px){#light{top:12px}nav{display:flex;min-width:0}nav button{font-size:12px;padding:8px 6px}body.detail header{display:none}}
+@media(max-height:540px) and (max-width:720px){#light{top:12px}header{display:none}nav{display:grid;grid-template-columns:repeat(5,1fr)}}
+</style><div id="twilight"></div>
+<div id="world"></div>
+<header><h1>风邮岛</h1><small>LAST LIGHT</small></header>
+<div id="light" role="group" aria-label="光照"><button aria-pressed="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg>白昼</button><button aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M10 2.5A9.5 9.5 0 1 0 21.5 14 9 9 0 0 1 10 2.5Z"/></svg>暮色</button></div><aside><button id="motion">暂停动效</button><button id="proxy" aria-pressed="true">隐藏机器人</button><button id="reset">复位</button></aside>
+<footer><p>拖动旋转　·　滚轮缩放　·　右键平移</p><nav aria-label="观察位置"></nav></footer>
+<div id="loading" role="status">正在展开海岛…</div>
+<script id="asset" type="application/octet-stream">[MODEL]</script><script>[JS]</script></html>

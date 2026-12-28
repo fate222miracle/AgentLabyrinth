@@ -1,0 +1,568 @@
+{
+  "coordinates": "glTF, Y up. All transforms local to parent. Quaternion xyzw. Grip XYZ relative to slot. Authoring front -Y (Blender) maps to +Z (GLB).",
+  "scenes": [
+    {
+      "file": "04_Polar_Relay.glb",
+      "slots": [
+        {
+          "parents": [
+            {
+              "name": "01 Harbour",
+              "translation": [
+                -13,
+                0.7379999756813049,
+                6.449999809265137
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            }
+          ],
+          "slot": {
+            "name": "01 Harbour / SLOT A • Scout / receive",
+            "translation": [
+              -1.4230003356933594,
+              0.6000000834465027,
+              1.2270002365112305
+            ],
+            "rotation": [
+              0,
+              0.45399051904678345,
+              0,
+              0.8910065293312073
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          },
+          "grip": [
+            {
+              "name": "01 Harbour / GRIP X+ A",
+              "translation": [
+                0.013154983520507812,
+                0.9240000247955322,
+                0.7802896499633789
+              ]
+            },
+            {
+              "name": "01 Harbour / GRIP X- A",
+              "translation": [
+                0.44193363189697266,
+                0.9240000247955322,
+                0.4687638282775879
+              ]
+            }
+          ],
+          "placeholder": "01 Harbour / PROXY A • Scout / receive",
+          "nominalHeight": 2.16
+        },
+        {
+          "parents": [
+            {
+              "name": "01 Harbour",
+              "translation": [
+                -13,
+                0.7379999756813049,
+                6.449999809265137
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            }
+          ],
+          "slot": {
+            "name": "01 Harbour / SLOT B • Porter / lift",
+            "translation": [
+              1.4630002975463867,
+              0.6000000834465027,
+              1.2270002365112305
+            ],
+            "rotation": [
+              0,
+              -0.45399051904678345,
+              0,
+              0.8910065293312073
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          },
+          "grip": [
+            {
+              "name": "01 Harbour / GRIP X+ B",
+              "translation": [
+                -0.44193363189697266,
+                0.9240000247955322,
+                0.4687638282775879
+              ]
+            },
+            {
+              "name": "01 Harbour / GRIP X- B",
+              "translation": [
+                -0.013154983520507812,
+                0.9240000247955322,
+                0.7802896499633789
+              ]
+            }
+          ],
+          "placeholder": "01 Harbour / PROXY B • Porter / lift",
+          "nominalHeight": 2.16
+        },
+        {
+          "parents": [
+            {
+              "name": "01 Harbour",
+              "translation": [
+                -13,
+                0.7379999756813049,
+                6.449999809265137
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            }
+          ],
+          "slot": {
+            "name": "01 Harbour / SLOT C • Signal / dispatch",
+            "translation": [
+              3.190000534057617,
+              0.6000000834465027,
+              -0.15199995040893555
+            ],
+            "rotation": [
+              0,
+              -0.3173046410083771,
+              0,
+              0.948323667049408
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          },
+          "grip": [
+            {
+              "name": "01 Harbour / GRIP X+ C",
+              "translation": [
+                0.5400004386901855,
+                1.2799999713897705,
+                0.2200002670288086
+              ]
+            },
+            {
+              "name": "01 Harbour / GRIP X- C",
+              "translation": [
+                -0.56600022315979,
+                0.9549999237060547,
+                0.5660004615783691
+              ]
+            }
+          ],
+          "placeholder": "01 Harbour / PROXY C • Signal / dispatch",
+          "nominalHeight": 2.16
+        },
+        {
+          "parents": [
+            {
+              "name": "02 Valley",
+              "translation": [
+                -3.5999999046325684,
+                1.7630000114440918,
+                -7.099999904632568
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            }
+          ],
+          "slot": {
+            "name": "02 Valley / SLOT A • Scout / carry",
+            "translation": [
+              -2.1030001640319824,
+              1.6500000953674316,
+              1.4229998588562012
+            ],
+            "rotation": [
+              0,
+              0.3987492024898529,
+              0,
+              0.917060136795044
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          },
+          "grip": [
+            {
+              "name": "02 Valley / GRIP X+ A",
+              "translation": [
+                -0.03591752052307129,
+                0.809999942779541,
+                0.6638312339782715
+              ]
+            },
+            {
+              "name": "02 Valley / GRIP X- A",
+              "translation": [
+                0.2054290771484375,
+                0.809999942779541,
+                0.43877196311950684
+              ]
+            }
+          ],
+          "placeholder": "02 Valley / PROXY A • Scout / carry",
+          "nominalHeight": 2.16
+        },
+        {
+          "parents": [
+            {
+              "name": "02 Valley",
+              "translation": [
+                -3.5999999046325684,
+                1.7630000114440918,
+                -7.099999904632568
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            }
+          ],
+          "slot": {
+            "name": "02 Valley / SLOT B • Porter / carry",
+            "translation": [
+              2.1029999256134033,
+              1.6500000953674316,
+              1.4229998588562012
+            ],
+            "rotation": [
+              0,
+              -0.3987492024898529,
+              0,
+              0.917060136795044
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          },
+          "grip": [
+            {
+              "name": "02 Valley / GRIP X+ B",
+              "translation": [
+                -0.2054293155670166,
+                0.809999942779541,
+                0.43877196311950684
+              ]
+            },
+            {
+              "name": "02 Valley / GRIP X- B",
+              "translation": [
+                0.03591728210449219,
+                0.809999942779541,
+                0.6638312339782715
+              ]
+            }
+          ],
+          "placeholder": "02 Valley / PROXY B • Porter / carry",
+          "nominalHeight": 2.16
+        },
+        {
+          "parents": [
+            {
+              "name": "02 Valley",
+              "translation": [
+                -3.5999999046325684,
+                1.7630000114440918,
+                -7.099999904632568
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            }
+          ],
+          "slot": {
+            "name": "02 Valley / SLOT C • Signal / winch",
+            "translation": [
+              -3.327000141143799,
+              1.6500000953674316,
+              -1.2719998359680176
+            ],
+            "rotation": [
+              0,
+              0.2923716902732849,
+              0,
+              0.9563047885894775
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          },
+          "grip": [
+            {
+              "name": "02 Valley / GRIP X+ C",
+              "translation": [
+                0.39987659454345703,
+                1.0219998359680176,
+                0.7304954528808594
+              ]
+            },
+            {
+              "name": "02 Valley / GRIP X- C",
+              "translation": [
+                -0.5089998245239258,
+                0.7699999809265137,
+                0.3229999542236328
+              ]
+            }
+          ],
+          "placeholder": "02 Valley / PROXY C • Signal / winch",
+          "nominalHeight": 2.16
+        },
+        {
+          "parents": [
+            {
+              "name": "03 Summit",
+              "translation": [
+                12.140000343322754,
+                4.4679999351501465,
+                -8.131999969482422
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            }
+          ],
+          "slot": {
+            "name": "03 Summit / SLOT A • Scout / stabilise",
+            "translation": [
+              -2.0329999923706055,
+              0.6150002479553223,
+              1.0920000076293945
+            ],
+            "rotation": [
+              0,
+              0.3907310962677002,
+              0,
+              0.9205048680305481
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          },
+          "grip": [
+            {
+              "name": "03 Summit / GRIP X+ A",
+              "translation": [
+                0.10221052169799805,
+                0.8509993553161621,
+                0.9105551242828369
+              ]
+            },
+            {
+              "name": "03 Summit / GRIP X- A",
+              "translation": [
+                0.37555980682373047,
+                0.8509993553161621,
+                0.6465847492218018
+              ]
+            }
+          ],
+          "placeholder": "03 Summit / PROXY A • Scout / stabilise",
+          "nominalHeight": 2.16
+        },
+        {
+          "parents": [
+            {
+              "name": "03 Summit",
+              "translation": [
+                12.140000343322754,
+                4.4679999351501465,
+                -8.131999969482422
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            }
+          ],
+          "slot": {
+            "name": "03 Summit / SLOT B • Porter / couple",
+            "translation": [
+              1.1190004348754883,
+              0.6150002479553223,
+              1.0920000076293945
+            ],
+            "rotation": [
+              0,
+              -0.3907310962677002,
+              0,
+              0.9205048680305481
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          },
+          "grip": [
+            {
+              "name": "03 Summit / GRIP X+ B",
+              "translation": [
+                -0.37556028366088867,
+                0.8509993553161621,
+                0.6465849876403809
+              ]
+            },
+            {
+              "name": "03 Summit / GRIP X- B",
+              "translation": [
+                -0.10221099853515625,
+                0.8509993553161621,
+                0.910555362701416
+              ]
+            }
+          ],
+          "placeholder": "03 Summit / PROXY B • Porter / couple",
+          "nominalHeight": 2.16
+        },
+        {
+          "parents": [
+            {
+              "name": "03 Summit",
+              "translation": [
+                12.140000343322754,
+                4.4679999351501465,
+                -8.131999969482422
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            }
+          ],
+          "slot": {
+            "name": "03 Summit / SLOT C • Signal / calibrate",
+            "translation": [
+              3.540999412536621,
+              0.6150002479553223,
+              0.5529999732971191
+            ],
+            "rotation": [
+              0,
+              -0.3338068127632141,
+              0,
+              0.94264155626297
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          },
+          "grip": [
+            {
+              "name": "03 Summit / GRIP X+ C",
+              "translation": [
+                0.5453586578369141,
+                0.9260005950927734,
+                0.18245601654052734
+              ]
+            },
+            {
+              "name": "03 Summit / GRIP X- C",
+              "translation": [
+                -0.45797109603881836,
+                0.9880003929138184,
+                0.7787599563598633
+              ]
+            }
+          ],
+          "placeholder": "03 Summit / PROXY C • Signal / calibrate",
+          "nominalHeight": 2.16
+        }
+      ]
+    }
+  ]
+}
