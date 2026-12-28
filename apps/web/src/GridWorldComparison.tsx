@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { readApi, readEpisode } from './apiClient';
-import { gridWorldComparisonSchema, type EpisodeArtifact, type GridWorldBatch, type GridWorldComparisonRow as Row, type ModelOption } from './apiContracts';
+import { gridWorldComparisonSchema, type EpisodeArtifact, type GridWorldBatch, type GridWorldComparisonRow as Row, type MetaResponse, type ModelOption } from './apiContracts';
 import { publicStates } from './GridWorldMap';
 import { GridWorldPairReview } from './GridWorldPairReview';
 import { GridWorldBatches } from './GridWorldBatches';
@@ -92,7 +92,8 @@ function Pair({ rows: [a, b], models }: { rows: [Row, Row]; models: ModelOption[
   </section>;
 }
 
-export function GridWorldComparison({ models }: { models: ModelOption[] }) {
+export function GridWorldComparison({ meta, refreshing }: { meta: MetaResponse | null; refreshing: boolean }) {
+  const models = meta?.models ?? [];
   const [items, setItems] = useState<Row[] | null>(null);
   const [error, setError] = useState(false);
   const [skipped, setSkipped] = useState(0);
@@ -131,7 +132,7 @@ export function GridWorldComparison({ models }: { models: ModelOption[] }) {
   const b = rows.find(row => row.episode_id === selected[1]);
   const pair: [Row, Row] | null = a && b ? (a.episode_id < b.episode_id ? [a, b] : [b, a]) : null;
   return <>
-    <GridWorldBatches models={models} selected={batch} onSelect={setBatch} />
+    <GridWorldBatches meta={refreshing ? null : meta} selected={batch} onSelect={setBatch} />
     <section className="comparison-panel" aria-label="模型运行总览">
       <div className="comparison-toolbar">
         <div><h2>模型运行总览</h2><p>{batch

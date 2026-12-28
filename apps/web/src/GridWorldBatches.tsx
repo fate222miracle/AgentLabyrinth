@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { readApi } from './apiClient';
-import { gridWorldBatchListSchema, gridWorldBatchSchema, type GridWorldBatch, type ModelOption } from './apiContracts';
+import { gridWorldBatchListSchema, gridWorldBatchSchema, type GridWorldBatch, type MetaResponse } from './apiContracts';
+import { batchCandidates } from './gridWorldAdmission';
 import { explainFailure } from './traceSteps';
 
 const endpoint = '/api/v1/gridworld-batches';
@@ -9,8 +10,8 @@ const labels = {
   unavailable: '模型不可用', error: '运行或保存异常', interrupted: '运行中断', not_started: '未开始',
 };
 
-export function GridWorldBatches({ models, selected, onSelect }: {
-  models: ModelOption[];
+export function GridWorldBatches({ meta, selected, onSelect }: {
+  meta: MetaResponse | null;
   selected: GridWorldBatch | null;
   onSelect: (batch: GridWorldBatch | null) => void;
 }) {
@@ -85,9 +86,10 @@ export function GridWorldBatches({ models, selected, onSelect }: {
     if (current) onSelect(current);
   }, [batches, onSelect, selectedId]);
 
-  const real = models.some(model => model.provider === 'aihubmix');
+  const candidates = batchCandidates(meta);
+  const canStart = loaded && !readFailed && !active && !posting && candidates.enabled;
   async function start() {
-    if (!loaded || active || !real || postingRef.current) return;
+    if (!canStart || postingRef.current) return;
     postingRef.current = true;
     setPosting(true);
     setError('');
@@ -117,11 +119,11 @@ export function GridWorldBatches({ models, selected, onSelect }: {
           <p>MiniMax M2.7、MiniMax M3、GLM 5.3、GLM 5.3 Flash 按顺序各运行一局。</p>
           <p className="metric-sub">Seed 1 · 最近 2 轮 · 每局最多 24 步 / 330 秒 · 输入阈值 160,000 Token · 单次最多输出 2,048 Token</p>
         </div>
-        <button type="button" className="btn-primary" disabled={!real || !loaded || readFailed || posting || active} onClick={() => void start()}>
+        <button type="button" className="btn-primary" disabled={!canStart} aria-describedby="batch-candidates" onClick={() => void start()}>
           {posting ? '正在创建…' : active ? '已有批次在运行' : '启动四模型实测'}
         </button>
       </div>
-      {!real && <p className="metric-sub">真实模型目录当前没有可选候选。</p>}
+      <p id="batch-candidates" role="status" className="metric-sub">{candidates.message}</p>
       {error && <p role="alert">{error}</p>}
       {readFailed && <p role="alert">读取批次失败。 <button className="btn-secondary" type="button"
         onClick={() => setRevision(value => value + 1)}>重新读取</button></p>}

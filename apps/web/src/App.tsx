@@ -297,7 +297,7 @@ export default function App() {
   const [artifact, setArtifact] = useState<EpisodeArtifact | null>(null);
   const [singleConfigOpen, setSingleConfigOpen] = useState(false);
   const [liveRun, setLiveRun] = useState<{
-    events: TraceEvent[]; episodeId: string | null; model: string; provider?: string;
+    events: TraceEvent[]; episodeId: string | null; model: string; provider?: string; faultProfile?: string;
     environmentVersion: string; status: 'running' | 'interrupted' | 'completed';
     tutorialRequest?: string; gridworldMcp?: boolean; canContinue?: boolean; resumeBlocked?: boolean;
   } | null>(null);
@@ -789,6 +789,7 @@ export default function App() {
   // Load an existing episode by ID
   const loadEpisodeById = async (id: string, updateUrl = true, pendingPrefix?: readonly TraceEvent[]) => {
     if (!id || id.trim().length === 0) return;
+    const checking = pendingPrefix !== undefined;
     setActiveTab('single');
     setSingleConfigOpen(false);
     setActiveJobId(null);
@@ -797,7 +798,7 @@ export default function App() {
     beginLoading('正在读取历史 Episode。', 'history');
     setErrorMsg(null);
     setArtifact(null);
-    if (updateUrl) {
+    if (updateUrl && !checking) {
       const url = new URL(window.location.href);
       url.searchParams.set('episode_id', id.trim());
       url.searchParams.delete('mode');
@@ -852,7 +853,7 @@ export default function App() {
     } catch (err: unknown) {
       if (!pageRequests.current.isCurrent(requestId)) return;
       const message = err instanceof Error ? err.message : '加载失败';
-      setErrorMsg(message);
+      setErrorMsg(checking ? `运行 ${id} 的结果待核对。可稍后在运行记录中再查，未重新执行任务。 ${message}` : message);
     } finally {
       if (pageRequests.current.isCurrent(requestId)) finishLoading();
     }
@@ -1002,9 +1003,16 @@ export default function App() {
         throw new Error('当前配置未通过校验，请刷新页面后核对任务、模型和执行方式。');
       }
       await requireOk(res);
+      let receivedId = false;
       const data = await readEpisodeStream(res, (event) => {
         if (!pageRequests.current.isCurrent(requestId)) return;
+        if (!receivedId) {
+          // The first validated event supplies a lookup key, not proof of completion.
+          addRecentEpisodeId(event.episode_id);
+          receivedId = true;
+        }
         setLiveRun((current) => current ? { ...current, episodeId: event.episode_id,
+          faultProfile: payload.fault_profile,
           events: [...current.events, event] } : current);
         if (!streamRequestId && pendingEpisode() === '') {
           window.history.replaceState({ pendingEpisode: event.episode_id }, '');
@@ -1023,7 +1031,7 @@ export default function App() {
         model: newArtifact.agent.model.model, provider: newArtifact.agent.model.provider,
         environmentVersion: newArtifact.run_config.environment_version ?? current.environmentVersion,
         episodeId: newArtifact.episode.episode_id, status: 'completed' } : current);
-      addRecentEpisodeId(newArtifact.episode.episode_id);
+      if (!receivedId) addRecentEpisodeId(newArtifact.episode.episode_id);
 
       const url = new URL(window.location.href);
       url.searchParams.set('episode_id', newArtifact.episode.episode_id);
@@ -2131,7 +2139,7 @@ export default function App() {
           hasSavedResult={Boolean(artifact || experiment || activeJobId)} onConfigure={configureClassroomScenario} />}
 
         <div hidden={workspace !== 'tasks'}><TaskLibrary tasks={meta?.tasks.filter(task => task.suite !== 'gridworld') ?? []} loading={metadataLoading || (!meta && !metadataError)} unavailable={Boolean(metadataError && !meta)}
-          disabled={isLoading || metadataLoading || !meta} onSelect={selectLibraryTask} /></div>
+          disabled={isLoading || metadataLoading || !meta} onSelect={selectLibraryTask} onReload={() => void loadMetadata()} /></div>
         <div hidden={workspace !== 'runs'}><RunRecords ids={recentEpisodeIds} summaries={episodeHistorySummaries}
           value={inputEpisodeId} busy={isLoading} onChange={setInputEpisodeId} onRead={loadEpisodeById} /></div>
             {workspace === 'runs' && resumableEpisodeIds.length > 0 && (
@@ -2158,7 +2166,7 @@ export default function App() {
           key={harborId ?? 'new-harbor-run'} runId={harborId}
           onStart={id => navigateWorkspace('harbor', id)} onBack={() => navigateWorkspace('runs')} />}
         {workspace === 'experiments' && <section className="experiment-index" aria-label="实验中心">
-          <GridWorldComparison models={meta?.models.filter(m => m.provider !== 'jdcloud') ?? []} />
+          <GridWorldComparison meta={meta} refreshing={metadataLoading || Boolean(metadataError)} />
           {activeJobId && experimentOperations}
           <details className="comparison-strategies">
           <summary>策略实验</summary>
@@ -2662,7 +2670,7 @@ export default function App() {
                 {pendingId ? <>
                   <span>上次运行待核对{!liveRun && ` · ${pendingId}`}。查询只读取保存结果，不会重复运行。</span>
                   <button className="btn-secondary" type="button"
-                    onClick={() => void loadEpisodeById(pendingId, false, liveRun?.events ?? [])}>查询本次结果</button>
+                    onClick={() => void loadEpisodeById(pendingId, false, liveRun?.events ?? [])}>只读查询本次结果</button>
                 </> : <span>未收到运行 ID，无法自动查询。后台状态未知，重新运行可能产生额外费用。</span>}
               </div>
             )}
@@ -3177,7 +3185,9 @@ export default function App() {
                   </div>
                   {artifact ? (
                     <EpisodeSummary artifact={artifact}
-                      explanation={explainFailure(artifact.episode.detail || artifact.evaluation.reason, artifact.run_config.environment_version, artifact)} />
+                      explanation={artifact.episode.detail === 'submitted'
+                        ? artifact.evaluation.success ? '已提交，规则检查通过' : '已提交，规则检查未通过'
+                        : explainFailure(artifact.episode.detail || artifact.evaluation.reason, artifact.run_config.environment_version, artifact)} />
                   ) : (
                     <div className="empty-state compact-empty">
                       <div>运行完成后，评测指标与只读 Trace 会显示在这里。</div>
@@ -3222,9 +3232,11 @@ export default function App() {
                           读取保存进度
                         </button>}
                       </div>}
+                      {liveRun.status === 'interrupted' && !liveRun.episodeId && <p className="inline-note">尚未收到运行 ID，无法定位原记录。请先核对运行情况，重复启动可能再次计费。</p>}
                       {liveRun.environmentVersion === 'gridworld-key-door-v1' && <GridWorldMap key="live-gridworld" events={liveRun.events} animate />}
                       {liveRun.events.length > 0 && <McpFlowReplay saved={liveRun.status === 'completed' ? artifact : null} displayMode={liveRun.status === 'completed' ? 'completed' : 'live'} events={liveRun.events}
                         environmentVersion={liveRun.environmentVersion} model={liveRun.model} provider={liveRun.provider}
+                        strategy={artifact?.agent.runtime_strategy} faultProfile={artifact ? artifact.task.evaluator_config.fault_profile : liveRun.faultProfile}
                         finalState={artifact?.episode.final_state ?? {}} evaluation={artifact?.evaluation}
                         termination={artifact?.episode.termination_reason ?? (liveRun.status === 'running' ? '运行中' : '连接中断')}
                         detail={artifact?.episode.detail ?? ''} />}
@@ -3258,6 +3270,7 @@ export default function App() {
                       <div ref={replayMotionRef} className="replay-content" data-view={replayView}>
                       {replayView === 'flow' && <McpFlowReplay saved={artifact} key={artifact.episode.episode_id}
                         events={artifact.events} environmentVersion={artifact.run_config.environment_version ?? ''}
+                        strategy={artifact.agent.runtime_strategy} faultProfile={artifact.task.evaluator_config.fault_profile}
                         model={artifact.agent.model.model} provider={artifact.agent.model.provider} finalState={artifact.episode.final_state}
                         evaluation={artifact.evaluation}
                         termination={artifact.episode.termination_reason} detail={artifact.episode.detail}

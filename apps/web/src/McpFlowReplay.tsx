@@ -87,7 +87,8 @@ function callLabel(call: Record<string, unknown>): string {
 
 /** Read-only visual replay; playback controls never issue API requests. */
 export function McpFlowReplay({ saved, events, environmentVersion, model, provider, finalState, termination, detail, evaluation, displayMode = 'replay',
-  eventIndex = 0, onSelectEvent }: {
+  eventIndex = 0, onSelectEvent, strategy, faultProfile }: {
+  strategy?: string; faultProfile?: unknown;
   events: TraceStepEvent[]; environmentVersion: string; model: string; provider?: string;
   saved?: EpisodeArtifact | null;
   finalState: Record<string, unknown>; termination: string; detail: string;
@@ -248,6 +249,14 @@ export function McpFlowReplay({ saved, events, environmentVersion, model, provid
       {focusError && <span role="status">{focusError}</span>}
     </div>
     {!live && <RunDelivery saved={saved} state={finalState} environmentVersion={environmentVersion} termination={termination} detail={detail}
+      events={events} strategy={strategy} onLocate={following || !onSelectEvent ? undefined : event => {
+        setPlaying(false);
+        onSelectEvent(event, false);
+        requestAnimationFrame(() => {
+          inspector.current?.focus({ preventScroll: true });
+          inspector.current?.scrollIntoView({ block: 'center' });
+        });
+      }}
       evaluation={evaluation} provider={provider} replay={displayMode === 'replay'} />}
     {showMcp && <div className="mcp-network" aria-label="MCP 网络链路">
       <div className="mcp-network-heading"><strong>MCP 网络链路</strong><span aria-live="polite">{remoteFrame
@@ -255,7 +264,8 @@ export function McpFlowReplay({ saved, events, environmentVersion, model, provid
         : frame.transport === 'local' ? '当前工具在平台本地执行' : '回放到远程工具步骤时显示调用状态'}</span></div>
       <div className={`mcp-network-path ${remoteFrame ? frame.failed ? 'failed' : 'active' : ''}`}>
         <div><small>平台进程</small><strong>MCP Client</strong></div><span aria-hidden="true">{networkArrow}</span>
-        <div><small>Streamable HTTP</small><strong>127.0.0.1:{isGridWorld ? 8766 : 8765}/mcp</strong></div><span aria-hidden="true">{networkArrow}</span>
+        <div><small>Streamable HTTP</small><strong>{isGridWorld ? '127.0.0.1:8766/mcp' : faultProfile === 'mcp_disconnect'
+          ? '故障注入 · 不可达端点' : faultProfile === 'none' ? '本机工具服务' : '端点未记录'}</strong></div><span aria-hidden="true">{networkArrow}</span>
         <div><small>独立进程</small><strong>MCP Server</strong></div>
       </div>
       <p>按已保存的工具调用与结果展示；Trace 未记录协议握手或 tools/list 报文。</p>

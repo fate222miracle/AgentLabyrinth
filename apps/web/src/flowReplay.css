@@ -163,7 +163,9 @@
 .run-delivery p { font-size: .875rem; max-height: none; overflow: visible; }
 .delivery-evidence h4, .delivery-call-arguments h4 { font-size: .875rem; margin-bottom: .5rem; font-weight: 600; }
 .delivery-evidence ul { display: flex; flex-wrap: wrap; gap: .5rem; list-style: none; }
-.delivery-evidence li { max-width: 100%; padding: .25rem .5rem; border-radius: var(--radius-sm); background: var(--color-surface-secondary); }
+.delivery-evidence li { display: flex; align-items: center; gap: .25rem .625rem; flex-wrap: wrap; max-width: 100%; padding: .25rem .5rem; border-radius: var(--radius-sm); background: var(--color-surface-secondary); }
+.delivery-evidence li span, .delivery-evidence li button { font-size: .8125rem; }
+.delivery-evidence li span { color: var(--text-secondary); }
 .delivery-evidence code { font-size: .875rem; overflow-wrap: anywhere; }
 .delivery-evidence p, .delivery-boundary, .delivery-details { color: var(--text-secondary); font-size: .875rem; }
 .delivery-details summary, .flow-context-details summary, .flow-task-brief > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: .875rem; }

@@ -17,6 +17,7 @@ export function EpisodeSummary({ artifact, explanation }: Props) {
   return (
     <div className="episode-summary">
       <RunDelivery saved={artifact} state={episode.final_state} environmentVersion={config.environment_version ?? ''}
+        events={artifact.events} strategy={agent.runtime_strategy}
         termination={episode.termination_reason} detail={episode.detail} evaluation={artifact.evaluation} provider={agent.model.provider} label="结果交付摘要" />
       <h3 className="episode-cost-heading">这次运行用了多少资源</h3>
       <div className="episode-provenance" aria-label="已保存运行来源">
@@ -29,7 +30,7 @@ export function EpisodeSummary({ artifact, explanation }: Props) {
       </div>
       <div className="episode-runtime">
         <span>{agent.runtime_backend ?? 'handwritten'} Runtime</span>
-        <span>{agent.runtime_strategy === 'handwritten_recovery' ? '一次参数纠错' : '无参数纠错'}</span>
+        <span>{agent.runtime_strategy === 'handwritten_recovery' ? '一次参数纠错' : agent.runtime_strategy === 'handwritten' ? '无参数纠错' : '纠错策略未记录'}</span>
         <span>工具传输：{config.environment_version === 'tool-lab-mcp-v1' || config.tool_transport === 'mcp' ? 'MCP HTTP' : '本地'}</span>
         <span>工具调用：{agent.model.tool_call_mode === 'serial' ? '多工具 · 顺序执行' : '单工具'}</span>
         {agent.planning && <span>规划：声明计划 · {agent.planning.algorithm_version}</span>}
