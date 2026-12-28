@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>冷链交接回放 · AgentLabyrinth</title>
+<style>
+:root {
+  color-scheme: light;
+  --frame: #edf2f1; --sheet: #fff; --ink: #172925; --muted: #4f625d;
+  --line: #dbe4df; --ground: #e6eeea; --rail: #c0cdc7;
+  --coord: #1e6d63; --spec: #345d87; --positive: #1d694e;
+  font: 14px/1.5 "IBM Plex Sans", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums; color: var(--ink); background: var(--frame);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, input { font: inherit; }
+button { color: inherit; }
+button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--coord); outline-offset: 3px; }
+button:disabled { opacity: .45; cursor: default; }
+[hidden] { display: none !important; }
+.frame-head, main { width: min(1320px, calc(100% - 32px)); margin: auto; }
+.frame-head { min-height: 48px; display: flex; align-items: center; gap: 9px; font-weight: 600; }
+.brand-mark { width: 17px; height: 17px; border: 2px solid var(--coord); border-right-color: transparent; position: relative; }
+.brand-mark::after { content: ""; position: absolute; inset: 3px -2px -2px 3px; border: 2px solid var(--coord); border-left-color: transparent; }
+main { background: var(--sheet); border: 1px solid var(--line); border-radius: 16px; padding: 24px; margin-bottom: 24px; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: clamp(23px, 3vw, 32px); line-height: 1.25; font-weight: 650; }
+h2 { font-size: 17px; }
+h3 { font-size: 14px; }
+.heading { display: flex; align-items: end; justify-content: space-between; gap: 16px; padding-bottom: 20px; }
+.meta { margin-top: 7px; color: var(--muted); }
+#status { color: var(--muted); font-weight: 600; }
+#status[data-complete] { color: var(--positive); }
+.viewer { display: grid; grid-template-columns: minmax(0, 1fr) minmax(245px, 310px); gap: 20px; align-items: start; }
+.map { position: relative; isolation: isolate; min-height: 432px; overflow: hidden; border: 1px solid #bbcfc5; border-radius: 12px; background: var(--ground); }
+.map::before {
+  content: ""; position: absolute; inset: 16px; border: 1px solid #c8d7d0; border-radius: 8px; pointer-events: none;
+}
+.map::after {
+  content: ""; position: absolute; top: 70%; left: 4%; width: 92%; border-top: 2px dashed #9fb5ab;
+  opacity: .7; z-index: -1;
+}
+.floor { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; gap: clamp(6px, 2vw, 18px); padding: 0 clamp(14px, 4vw, 40px); position: absolute; top: 26%; left: 0; right: 0; height: 36%; }
+.station { min-width: 0; padding: 12px clamp(7px, 1.4vw, 16px); border: 1px solid var(--rail); background: #f5f8f6; }
+.station:first-child { border-top: 4px solid #bdcfc4; }
+.station:last-child { border-top: 4px solid #bdcedd; }
+.station.dock { border: 1px dashed #c0ccc5; background: #eef4ef; text-align: center; }
+.station[data-active] { border-color: var(--coord); }
+.station-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; column-gap: 8px; }
+.station .note { margin-top: 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.paper { margin: 9px 0 0; width: min(62px, 80%); height: 33px; border: 1px solid #9db4a8; background: #fff; position: relative; }
+.paper::before, .paper::after { content: ""; position: absolute; left: 7px; right: 7px; top: 10px; border-top: 1px solid #a6beb2; }
+.paper::after { top: 19px; right: 18px; }
+.dock-mark { display: grid; place-items: center; width: min(74px, 88%); height: 47px; margin: 9px auto 0; border: 2px dashed #9caf9f; color: #475e52; font: 600 21px/1 "IBM Plex Mono", ui-monospace, monospace; }
+#dock[data-done] .dock-mark { border-color: var(--positive); color: var(--positive); background: #e0efe7; border-style: solid; }
+#lots { padding: 0; margin: 8px 0 0; list-style: none; }
+#lots li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0 5px; margin-top: 4px; padding: 3px 4px; background: #e7eef2; font-size: 12px; }
+#lots li[data-selected] { background: #dcece2; color: var(--positive); }
+.lot-name { font-family: "IBM Plex Mono", ui-monospace, monospace; }
+.scene-caption { position: absolute; top: 24px; left: 28px; color: #3f574c; font-weight: 600; }
+#brief { position: absolute; top: 14%; left: 50%; transform: translateX(-50%); width: max-content; max-width: 88%; padding: 4px 10px; background: #f4faf7; border: 1px solid #a8c6b8; color: #255c4f; text-align: center; z-index: 2; }
+.notice-strip { position: absolute; left: 6%; top: 65%; width: 88%; height: 2px; background: #8bb3a3; }
+.notice-strip::after { content: ""; display: block; width: 8px; height: 8px; margin-top: -3px; background: var(--coord); animation: delivery 720ms ease-out both; }
+@keyframes delivery { from { margin-left: 9%; } to { margin-left: 90%; } }
+.agent { position: absolute; left: var(--x); top: 73%; display: grid; justify-items: center; gap: 5px; width: max-content; transform: translateX(-50%); transition: left 420ms ease, top 420ms ease; }
+.agent-token { display: grid; place-items: center; width: 36px; height: 36px; border: 2px solid #fff; border-radius: 50%; background: var(--actor); color: #fff; font-weight: 700; }
+.agent[data-active] .agent-token { outline: 2px solid var(--actor); outline-offset: 2px; }
+.agent-label { background: #f5f8f6; padding: 1px 5px; font-size: 12px; font-weight: 600; }
+#coordinator { --x: 18%; --actor: var(--coord); }
+#specialist { --x: 82%; --actor: var(--spec); }
+#specialist[data-at-dock] { --x: 50%; top: 71%; }
+.controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
+.controls button { background: #fff; border: 1px solid #c7d4cd; border-radius: 6px; padding: 7px 11px; cursor: pointer; }
+.controls .primary { background: #223a33; border-color: #223a33; color: #fff; min-width: 82px; }
+.controls button:not(:disabled):hover { border-color: var(--coord); }
+.seek { margin-inline-start: auto; display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.seek input { width: clamp(82px, 14vw, 180px); accent-color: var(--coord); }
+.seek output { min-width: 38px; text-align: end; }
+.help { margin-top: 9px; color: var(--muted); font-size: 12px; }
+.rail { min-width: 0; border-left: 1px solid var(--line); padding-left: 19px; }
+.rail h2 { margin-bottom: 9px; }
+#timeline { margin: 0; padding: 0; list-style: none; }
+#timeline button { width: 100%; min-height: 44px; display: flex; align-items: center; gap: 9px; padding: 7px 9px; border: 0; border-bottom: 1px solid var(--line); background: #fff; text-align: left; cursor: pointer; }
+#timeline button:hover, #timeline button[aria-current="step"] { background: #eaf3ee; }
+.round { flex: 0 0 24px; font-size: 12px; font-family: ui-monospace, monospace; color: var(--muted); }
+#timeline button[data-future] .event-label { color: var(--muted); }
+#current { margin-top: 15px; }
+#event-description { margin-top: 4px; line-height: 1.65; color: var(--muted); }
+details { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; font-size: 12px; }
+summary { cursor: pointer; width: fit-content; }
+pre { padding: 8px; background: #f4f7f5; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 850px) {
+  .viewer { grid-template-columns: minmax(0, 1fr); }
+  .rail { border-left: 0; border-top: 1px solid var(--line); padding: 12px 0 0; }
+}
+@media (max-width: 500px) {
+  .frame-head, main { width: calc(100% - 16px); }
+  main { padding: 12px; }
+  .map { min-height: 355px; }
+  .map::before { inset: 7px; }
+  .scene-caption { left: 14px; top: 15px; font-size: 13px; }
+  .floor { height: 40%; }
+  .station { padding-top: 8px; }
+  .station .note, #lots li, .agent-label, .help { font-size: 13px; }
+  .seek { width: 100%; margin: 3px 0 0; }
+  .seek input { flex: 1; }
+  #status { font-size: 12px; text-align: right; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent, .notice-strip::after { transition: none; animation: none; }
+}
+</style>
+</head>
+<body>
+<header class="frame-head"><span class="brand-mark" aria-hidden="true"></span>AgentLabyrinth</header>
+<main>
+  <div class="heading">
+    <div><h1>冷链交接</h1><p class="meta"><span id="order-id"></span> · 匹配库存与交接条件</p></div>
+    <p id="status" role="status">等待播放</p>
+  </div>
+  <div class="viewer">
+    <section aria-label="二维场景回放">
+      <div class="map" id="map">
+        <span class="scene-caption">双 Agent · Fake 回放</span>
+        <div id="brief" hidden></div>
+        <div class="floor">
+          <div class="station" id="dispatch">
+            <h3>订单台</h3><p class="note" id="dispatch-note">等待读取</p>
+            <div class="paper" aria-hidden="true"></div>
+          </div>
+          <div class="station dock" id="dock">
+            <h3>交接点</h3><div class="dock-mark" id="dock-id">—</div>
+            <p class="note" id="dock-note">等待交接</p>
+          </div>
+          <div class="station" id="inventory">
+            <h3>库存区</h3><p class="note" id="inventory-note">等待盘点</p>
+            <ul id="lots"></ul>
+          </div>
+        </div>
+        <div class="notice-strip" id="signal" aria-hidden="true" hidden></div>
+        <div class="agent" id="coordinator"><span class="agent-token" aria-hidden="true">协</span><span class="agent-label">协调员</span></div>
+        <div class="agent" id="specialist"><span class="agent-token" aria-hidden="true">执</span><span class="agent-label">执行员</span></div>
+      </div>
+      <div class="controls" aria-label="回放控制">
+        <button type="button" class="primary" id="play">播放</button>
+        <button type="button" id="previous">上一步</button>
+        <button type="button" id="next">下一步</button>
+        <label class="seek" for="seek">进度 <input id="seek" type="range" min="0" value="0"> <output id="progress" for="seek"></output></label>
+      </div>
+      <p class="help">视角为观察者。角色位移为演示动画，消息和库存取自保存的运行。</p>
+    </section>
+    <aside class="rail" aria-label="运行记录">
+      <h2>执行记录</h2>
+      <ol id="timeline"></ol>
+      <section id="current" role="status" aria-live="polite">
+        <h3 id="event-title">等待播放</h3>
+        <p id="event-description">协调员和执行员分别就位。</p>
+      </section>
+      <details id="trace" hidden><summary>本轮记录</summary><pre id="event-json"></pre></details>
+    </aside>
+  </div>
+</main>
+<script id="handoff-trace" type="application/json">__HANDOFF_TRACE__</script>
+<script>
+const trace = JSON.parse(document.getElementById('handoff-trace').textContent);
+const get = id => document.getElementById(id);
+const put = (id, text) => { get(id).textContent = text; };
+const roles = { coordinator: '协调员', specialist: '执行员' };
+const actions = {
+  read_dispatch: '读取订单',
+  read_inventory: '核对库存',
+  send_dispatch_brief: '送达简报',
+  handoff: '确认交接',
+};
+const turns = trace.turns;
+let cursor = 0;
+let timer = null;
+put('order-id', trace.order_id);
+get('seek').max = turns.length;
+get('play').disabled = turns.length === 0;
+
+const items = turns.map((turn, index) => {
+  const row = document.createElement('li');
+  const button = document.createElement('button');
+  button.type = 'button';
+  const round = document.createElement('span');
+  round.className = 'round';
+  round.textContent = turn.round.toString().padStart(2, '0');
+  const label = document.createElement('span');
+  label.className = 'event-label';
+  button.append(round, label);
+  button.addEventListener('click', () => seek(index + 1));
+  row.append(button);
+  get('timeline').append(row);
+  return {button, label, turn};
+});
+
+function render() {
+  const prefix = turns.slice(0, cursor);
+  const now = prefix.at(-1);
+  const dispatch = prefix.findLast(turn => turn.proposal?.name === 'read_dispatch' && turn.feedback?.content?.dispatch)?.feedback.content.dispatch;
+  const lots = prefix.findLast(turn => turn.feedback?.content?.lots)?.feedback.content.lots;
+  const delivery = prefix.findLast(turn => turn.feedback?.delivery)?.feedback.delivery;
+  const committed = prefix.findLast(turn => turn.feedback?.committed)?.feedback;
+  const complete = cursor === turns.length && trace.result?.success === true;
+
+  put('dispatch-note', dispatch ? dispatch.sku + ' · ' + dispatch.quantity + ' 件' : '等待读取');
+  put('dock-id', dispatch?.dock_id ?? '—');
+  put('dock-note', committed ? '已交接 ' + committed.committed.quantity + ' 件' : '等待交接');
+  put('inventory-note', lots ? lots.length + ' 个候选批次' : '等待盘点');
+  const lotRows = (lots ?? []).map(lot => {
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'lot-name';
+    name.textContent = lot.lot_id;
+    const qty = document.createElement('span');
+    qty.textContent = (committed?.stock_after?.[lot.lot_id] ?? lot.on_hand) + ' 件 · ' + lot.remaining_hours + 'h';
+    row.append(name, qty);
+    row.toggleAttribute('data-selected', committed?.committed.lot_id === lot.lot_id);
+    return row;
+  });
+  get('lots').replaceChildren(...lotRows);
+  get('brief').hidden = !delivery;
+  put('brief', delivery ? roles[delivery.sender] + ' → ' + roles[delivery.recipient] + ' · 简报已送达' : '');
+  get('signal').hidden = !now?.feedback?.delivery;
+  get('dispatch').toggleAttribute('data-active', now?.proposal?.name === 'read_dispatch');
+  get('inventory').toggleAttribute('data-active', now?.proposal?.name === 'read_inventory');
+  get('dock').toggleAttribute('data-done', Boolean(committed));
+  get('specialist').toggleAttribute('data-at-dock', Boolean(committed));
+  for (const role of Object.keys(roles)) get(role).toggleAttribute('data-active', now?.actor === role);
+
+  items.forEach(({button, label, turn}, index) => {
+    const visible = index < cursor;
+    button.setAttribute('aria-current', index + 1 === cursor ? 'step' : 'false');
+    button.toggleAttribute('data-future', !visible);
+    label.textContent = visible ? roles[turn.actor] + ' · ' + actionLabel(turn) : '待播放';
+  });
+
+  const error = now?.error ?? now?.feedback?.error;
+  const descriptions = {
+    read_dispatch: dispatch && '需要 ' + dispatch.quantity + ' 件 ' + dispatch.sku + '，交接点 ' + dispatch.dock_id + '，剩余效期至少 ' + dispatch.minimum_hours + ' 小时。',
+    read_inventory: lots && lots.map(lot => lot.lot_id + ' 有 ' + lot.on_hand + ' 件，剩余 ' + lot.remaining_hours + ' 小时').join('，') + '。',
+    send_dispatch_brief: delivery && '执行员现在可以使用简报中的交接点、数量和效期要求。',
+    handoff: committed && committed.committed.lot_id + ' 已在 ' + committed.committed.dock_id + ' 交接，库存扣减 ' + committed.committed.quantity + ' 件。',
+  };
+  put('event-title', now ? roles[now.actor] + ' · ' + actionLabel(now) : '等待播放');
+  put('event-description', error ? '本轮动作未完成（' + error + '）。' :
+    descriptions[now?.proposal?.name] || '协调员和执行员分别就位。');
+  get('trace').hidden = !now;
+  put('event-json', now ? JSON.stringify(now, null, 2) : '');
+  put('status', complete ? '交接完成' : cursor === turns.length ? '运行结束' : timer === null ? (cursor ? '已暂停' : '等待播放') : '播放中');
+  get('status').toggleAttribute('data-complete', complete);
+  get('seek').value = cursor;
+  put('progress', cursor + ' / ' + turns.length);
+  get('previous').disabled = cursor === 0;
+  get('next').disabled = cursor === turns.length;
+  put('play', timer !== null ? '暂停' : cursor === turns.length ? '重播' : '播放');
+}
+
+function actionLabel(turn) {
+  return actions[turn.proposal?.name] ?? (turn.proposal?.name || '决策未形成动作');
+}
+
+function stop() {
+  if (timer !== null) clearInterval(timer);
+  timer = null;
+}
+
+function seek(value) {
+  stop();
+  cursor = Math.max(0, Math.min(value, turns.length));
+  render();
+}
+
+function advance() {
+  cursor += 1;
+  if (cursor === turns.length) stop();
+  render();
+}
+
+get('play').addEventListener('click', () => {
+  if (timer !== null) { stop(); render(); return; }
+  if (cursor === turns.length) cursor = 0;
+  timer = setInterval(advance, 1550);
+  advance();
+});
+get('next').addEventListener('click', () => seek(cursor + 1));
+get('previous').addEventListener('click', () => seek(cursor - 1));
+get('seek').addEventListener('input', event => seek(Number(event.target.value)));
+render();
+</script>
+</body>
+</html>

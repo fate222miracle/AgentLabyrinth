@@ -234,8 +234,8 @@ def test_get_meta_returns_all_native_tasks(client: TestClient) -> None:
             "*.json"
         )
     }
-    assert {task["id"] for task in native_tasks} == expected
-    assert len(native_tasks) == 22
+    assert {task["id"] for task in native_tasks} == expected | {"order-note-approval-001"}
+    assert len(native_tasks) == len(expected) + 1
 
 
 def test_create_and_get_experiment(client: TestClient, temp_artifacts_dir: Path) -> None:

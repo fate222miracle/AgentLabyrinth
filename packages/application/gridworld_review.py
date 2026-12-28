@@ -331,7 +331,7 @@ def build_pair_input(
     """Project only known public fields, before a model can be called."""
     for artifact in (a, b):
         if (
-            artifact.agent.model.provider != "aihubmix"
+            artifact.agent.model.provider == "fake"
             or artifact.run_config.environment_version != GRIDWORLD_ENVIRONMENT_VERSION
         ):
             raise ValueError("请选择两条真实 GridWorld 运行")

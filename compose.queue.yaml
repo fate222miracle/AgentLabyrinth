@@ -1,0 +1,38 @@
+# Overlay for compose.worker.yaml. Use a separate project and volume for queued trials.
+name: agentlabyrinth-queue-lab
+
+services:
+  queue:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    networks: [execution]
+    volumes:
+      - streams:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  gridworker:
+    image: agentlabyrinth-queue-lab-backend
+    build:
+      args:
+        WORKER_EXTRA: "1"
+    command: ["python", "-m", "apps.api.gridworld_queue"]
+    environment:
+      AGENTLABYRINTH_WORKER_LAB: "1"
+    depends_on:
+      queue:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import redis; redis.Redis(host='queue').ping()"]
+      interval: 10s
+
+  api:
+    image: agentlabyrinth-queue-lab-backend
+    environment:
+      AGENTLABYRINTH_GRIDWORLD_WORKER: "0"
+      AGENTLABYRINTH_GRIDWORLD_QUEUE: "1"
+volumes:
+  streams:

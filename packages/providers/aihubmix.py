@@ -173,7 +173,6 @@ class AIHubMixModelProvider(ModelProvider):
 
     provider_name = "aihubmix"
     unknown_price_version = "aihubmix-free-unverified"
-    preserve_message_unicode = False
 
     def __init__(
         self,
@@ -196,6 +195,8 @@ class AIHubMixModelProvider(ModelProvider):
         if self._api_key and self._api_key != "your_api_key_here":
             return self._api_key
         return get_aihubmix_api_key()
+
+    preserve_message_unicode = False
 
     def _message_json(self, value: object, *, arguments: bool = False) -> str:
         # These JSON strings become model input after the HTTP envelope is decoded.
@@ -268,6 +269,16 @@ class AIHubMixModelProvider(ModelProvider):
         ]
 
     def _send_http_request(self, payload: dict[str, Any], api_key: str) -> dict[str, Any]:
+        return self._post_json(payload, api_key, url=f"{self._base_url}/chat/completions")
+
+    def _post_json(
+        self,
+        payload: dict[str, Any],
+        api_key: str,
+        *,
+        url: str,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Execute synchronous HTTP POST request with sanitized error handling."""
         global _next_request_at
         if self._min_request_interval > 0:
@@ -275,7 +286,6 @@ class AIHubMixModelProvider(ModelProvider):
                 scheduled = max(time.monotonic(), _next_request_at)
                 _next_request_at = scheduled + self._min_request_interval
             time.sleep(max(0.0, scheduled - time.monotonic()))
-        url = f"{self._base_url}/chat/completions"
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             url,
@@ -283,12 +293,12 @@ class AIHubMixModelProvider(ModelProvider):
             headers={
                 "Content-Type": "application/json",
                 "User-Agent": "AgentLabyrinth-M1/0.1",
+                **(extra_headers or {}),
             },
             method="POST",
         )
-        # Do not forward the provider credential to a redirect target.
-        req.add_unredirected_header("Authorization", f"Bearer {api_key}")
 
+        req.add_unredirected_header("Authorization", f"Bearer {api_key}")
         try:
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:
                 resp_bytes = resp.read()
@@ -308,7 +318,7 @@ class AIHubMixModelProvider(ModelProvider):
             # Inspect only known codes, including when upstream wraps them in 5xx.
             if err.code == 401:
                 code = "AUTHENTICATION_FAILED"
-            elif err.code == 402 and self.provider_name == "deepseek":
+            elif err.code == 402 and self.provider_name in ("deepseek", "jdcloud"):
                 code = "INSUFFICIENT_BALANCE"
             elif err.code == 429:
                 code = "RATE_LIMIT_EXCEEDED"
@@ -357,6 +367,9 @@ class AIHubMixModelProvider(ModelProvider):
 
         response_data = await asyncio.to_thread(self._send_http_request, payload, api_key)
 
+        return self._parse_response(response_data, config)
+
+    def _parse_response(self, response_data: dict[str, Any], config: ModelConfig) -> ModelResponse:
         usage_data = response_data.get("usage")
         token_usage = None
         if isinstance(usage_data, dict):

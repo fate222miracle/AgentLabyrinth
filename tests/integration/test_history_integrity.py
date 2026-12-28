@@ -3,7 +3,9 @@
 import asyncio
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from time import sleep
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -16,6 +18,32 @@ from apps.api.service import EpisodeService
 from packages.application.checkpoint import read_completed_episode
 from packages.application.experiment import read_experiment, write_experiment
 from packages.application.trace import write_artifact
+
+
+def test_concurrent_service_startup_retries_after_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTLABYRINTH_WORKER_LAB", "1")
+    ready = threading.Barrier(8)
+
+    def request() -> EpisodeService:
+        ready.wait(timeout=5)
+        return get_episode_service()
+
+    def build() -> object:
+        sleep(0.05)  # Simulate database startup while the other requests arrive.
+        return object()
+
+    with (
+        patch("apps.api.main._default_service", None),
+        patch("apps.api.gridworld_worker.lab_service", side_effect=RuntimeError) as factory,
+    ):
+        with pytest.raises(RuntimeError):
+            get_episode_service()
+        factory.side_effect = build
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            pending = [pool.submit(request) for _ in range(8)]
+            services = [future.result() for future in pending]
+        assert all(service is get_episode_service() for service in services)
+        assert factory.call_count == 2  # One failed attempt, one successful initialization.
 
 
 def test_corrupt_finished_episode_is_not_treated_as_missing(tmp_path: Path) -> None:

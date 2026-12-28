@@ -8,17 +8,18 @@ import subprocess
 import sys
 import threading
 from collections import deque
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic, sleep
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from mcp import Client
 from pydantic import JsonValue
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -44,9 +45,11 @@ from packages.domain.models import (  # noqa: E402
     ModelResponse,
     RunConfig,
     TokenUsage,
+    ToolCall,
     ToolSchema,
 )
 from packages.domain.ports import ModelProviderError  # noqa: E402
+from packages.environments.gridworld import mcp as gridworld_mcp  # noqa: E402
 from packages.environments.gridworld.environment import (  # noqa: E402
     ENVIRONMENT_VERSION,
     GALLERY_TASK_NAME,
@@ -55,9 +58,11 @@ from packages.environments.gridworld.environment import (  # noqa: E402
     GridWorldEnvironment,
 )
 from packages.environments.gridworld.evaluator import GridWorldKeyDoorEvaluator  # noqa: E402
+from packages.environments.gridworld.mcp_environment import GridWorldMCPUnavailable  # noqa: E402
 from packages.providers.gridworld_fake import GridWorldFakeProvider  # noqa: E402
 from packages.runtime.factory import create_runtime, runtime_version  # noqa: E402
 from packages.runtime.handwritten.runtime import HandwrittenRuntime  # noqa: E402
+from packages.runtime.session import SessionState  # noqa: E402
 from scripts.course_demo import DemoService  # noqa: E402
 
 REAL_MODEL_ID = "coding-minimax-m2.7-free"
@@ -298,6 +303,9 @@ def test_gridworld_real_run_uses_the_frozen_temporary_budget_and_saves_unknown_c
     assert metadata.status_code == 200
     gridworld_task = next(task for task in metadata.json()["tasks"] if task["suite"] == "gridworld")
     assert gridworld_task["allowed_model_ids"] == sorted(GRIDWORLD_ALLOWED_MODEL_IDS)
+    assert gridworld_task["supports_mcp"] is True
+    gallery = next(task for task in metadata.json()["tasks"] if task["id"] == GALLERY_TASK_NAME)
+    assert gallery["supports_mcp"] is False
 
     substitute = LocalGridWorldModelSubstitute()
     with (
@@ -345,6 +353,106 @@ def test_gridworld_real_run_uses_the_frozen_temporary_budget_and_saves_unknown_c
     )
 
 
+@pytest.mark.parametrize("provider_name", ["aihubmix", "deepseek"])
+@pytest.mark.parametrize("interrupt_before_confirmation", [False, True])
+def test_real_gridworld_mcp_preserves_source_and_only_resumes_a_known_action(
+    product_client: tuple[TestClient, EpisodeService],
+    interrupt_before_confirmation: bool,
+    provider_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, service = product_client
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only")
+    model = "deepseek-flash" if provider_name == "deepseek" else REAL_MODEL_ID
+    provider_path = (
+        "apps.api.service.DeepSeekModelProvider"
+        if provider_name == "deepseek"
+        else "apps.api.service.AIHubMixModelProvider"
+    )
+    substitute = LocalGridWorldModelSubstitute()
+    calls: list[tuple[str, ...]] = []
+    original_save = service._episode_store.save
+
+    async def preview(actions: Sequence[ToolCall]) -> dict[str, JsonValue]:
+        calls.append(tuple(action.call_id for action in actions))
+        async with Client(gridworld_mcp.server) as transport:
+            reply = await transport.call_tool(
+                "gridworld_preview",
+                {"actions": [action.model_dump(mode="json") for action in actions]},
+            )
+        assert not reply.is_error and isinstance(reply.structured_content, dict)
+        if len(calls) == 3 and not interrupt_before_confirmation:
+            raise GridWorldMCPUnavailable("Lost pickup response")
+        return dict(reply.structured_content)
+
+    def save(state: SessionState, *args: Any, **kwargs: Any) -> None:
+        if interrupt_before_confirmation and state.pending_gridworld_action is not None:
+            raise OSError("Unable to save the model's chosen action")
+        original_save(state, *args, **kwargs)
+
+    req = _real_episode_request(
+        schema_version="1.9", tool_transport="mcp", provider=provider_name, model=model
+    )
+    with (
+        patch.object(service, "_require_live_model"),
+        patch(provider_path, return_value=substitute),
+        patch("packages.environments.gridworld.mcp_environment._request_preview", preview),
+        patch.object(service._episode_store, "save", save),
+    ):
+        data = client.post("/api/v1/episodes/stream", json=req).text
+        source = next(
+            json.loads(line.removeprefix("data: "))
+            for line in data.splitlines()
+            if line.startswith("data: ")
+            and json.loads(line.removeprefix("data: ")).get("event_type") == "EPISODE_STARTED"
+        )
+        episode_id = source["episode_id"]
+        before = substitute.calls
+        view = client.get(f"/api/v1/episodes/{episode_id}/execution").json()
+        assert view["schema_version"] == "1.2"
+        assert view["model"] == model and view["provider"] == provider_name
+        assert (
+            view["status"] == "interrupted"
+            and view["can_resume"] is not interrupt_before_confirmation
+        )
+        assert substitute.calls == before
+        assert (
+            episode_id in client.get("/api/v1/episodes/resumable").json()
+        ) is not interrupt_before_confirmation
+
+        if interrupt_before_confirmation:
+            assert before == 1 and calls == []
+            assert client.post(f"/api/v1/episodes/{episode_id}/resume").status_code == 400
+            assert substitute.calls == before
+            return
+
+        assert before == 3 and len(calls) == 3
+        assert "event: interrupted" in data
+        restarted = EpisodeService(
+            artifacts_dir=service.artifacts_dir,
+            models_path=service.models_path,
+            database_path=service.artifacts_dir / "agentlabyrinth.sqlite3",
+        )
+        app.dependency_overrides[get_episode_service] = lambda: restarted
+        with patch.object(restarted, "_require_live_model"):
+            assert client.get(f"/api/v1/episodes/{episode_id}/execution").json() == view
+            resumed = client.post(f"/api/v1/episodes/{episode_id}/resume")
+        assert resumed.status_code == 200, resumed.text
+        assert calls[2] == calls[3] and len(calls) == 9
+        artifact = resumed.json()["artifact"]
+        assert artifact["evaluation"]["success"] is True
+        assert artifact["episode"]["episode_id"] == episode_id
+        assert (
+            artifact["episode"]["model_call_count"] == artifact["episode"]["tool_call_count"] == 8
+        )
+        assert artifact["episode"]["token_usage"]["prompt_tokens"] == 108_000
+        assert artifact["agent"]["model"]["model"] == model
+        assert artifact["agent"]["model"]["provider"] == provider_name
+        assert substitute.output_limits == [2_048] * 8
+        assert artifact["task"]["token_budget"] == 160_000
+        assert artifact["run_config"]["tool_transport"] == "mcp"
+
+
 def test_real_gallery_uses_recent_complete_rounds_and_retains_current_world(
     product_client: tuple[TestClient, EpisodeService],
 ) -> None:
@@ -368,8 +476,14 @@ def test_real_gallery_uses_recent_complete_rounds_and_retains_current_world(
     assert artifact["agent"]["budget"]["max_execution_time_ms"] == 300_000
     assert artifact["agent"]["model"]["max_tokens"] == 2_048
     assert [len(messages) for messages in substitute.inputs] == [2, 4, *([6] * 12)]
+    assert artifact["agent"]["prompt_version"] == "gridworld-action-only-v5"
+    assert artifact["agent"]["version"] == "1.0.1"
     for messages in substitute.inputs:
         assert [message.role for message in messages[:2]] == ["system", "user"]
+        instruction = messages[0].content
+        assert isinstance(instruction, dict)
+        assert "exactly one tool call" in str(instruction["instruction"])
+        assert "opening the door does not finish the run" in str(instruction["instruction"])
         for call, result in zip(messages[2::2], messages[3::2], strict=True):
             assert call.tool_calls is not None
             assert call.tool_calls[0].call_id == result.tool_call_id
@@ -399,6 +513,146 @@ def test_real_gallery_uses_recent_complete_rounds_and_retains_current_world(
         client.get(f"/api/v1/episodes/{artifact['episode']['episode_id']}").json()["artifact"]
         == artifact
     )
+
+
+@pytest.mark.parametrize(
+    (
+        "text_calls",
+        "text_prompt_tokens",
+        "expected_calls",
+        "expected_actions",
+        "detail",
+        "truncated",
+    ),
+    [
+        ((3,), 10, 15, 14, "submitted", False),
+        ((3, 4), 10, 16, 14, "submitted", False),
+        ((3, 12), 10, 16, 14, "submitted", False),
+        ((1, 2, 3, 4), 10, 4, 0, "missing_submission", False),
+        ((1,), 159_990, 1, 0, "task_token_budget_reached", False),
+        ((3, 4), 10, 16, 14, "submitted", True),
+    ],
+)
+def test_real_gallery_corrects_text_responses_within_budget(
+    product_client: tuple[TestClient, EpisodeService],
+    text_calls: tuple[int, ...],
+    text_prompt_tokens: int,
+    expected_calls: int,
+    expected_actions: int,
+    detail: str,
+    truncated: bool,
+) -> None:
+    client, service = product_client
+
+    class TextResponseSubstitute(LocalGridWorldModelSubstitute):
+        async def generate(
+            self, messages: list[Message], tools: list[ToolSchema], config: ModelConfig
+        ) -> ModelResponse:
+            if self.calls + 1 in text_calls:
+                self.calls += 1
+                self.inputs.append(messages)
+                tokens = TokenUsage(
+                    prompt_tokens=text_prompt_tokens,
+                    completion_tokens=2048 if truncated else 10,
+                    simulated=False,
+                )
+                if truncated:
+                    raise ModelProviderError("OUTPUT_TRUNCATED", token_usage=tokens)
+                return ModelResponse(
+                    action=FinalAnswer(text="offline response without a tool"),
+                    token_usage=tokens,
+                    estimated_cost=EstimatedCost(is_known=False),
+                )
+            response = await super().generate(messages, tools, config)
+            if not tools:
+                assert [message.role for message in messages] == ["system", "user"]
+                action = response.action
+                assert isinstance(action, ToolCall)
+                return response.model_copy(
+                    update={
+                        "action": FinalAnswer(
+                            text=json.dumps(
+                                {
+                                    "name": action.name,
+                                    "arguments": action.arguments,
+                                }
+                            )
+                        )
+                    }
+                )
+            return response
+
+    provider = TextResponseSubstitute(task_name=GALLERY_TASK_NAME, prompt_tokens=500)
+    with (
+        patch.object(service, "_require_live_model"),
+        patch("apps.api.service.AIHubMixModelProvider", return_value=provider),
+    ):
+        response = client.post(
+            "/api/v1/episodes",
+            json=_real_episode_request(
+                task_id=GALLERY_TASK_NAME, max_steps=None, max_execution_time_ms=None
+            ),
+        )
+    assert response.status_code == 201
+    artifact = response.json()["artifact"]
+    episode = artifact["episode"]
+    assert episode["detail"] == detail
+    assert episode["model_call_count"] == episode["step_count"] == provider.calls == expected_calls
+    assert episode["tool_call_count"] == expected_actions
+    assert artifact["evaluation"]["success"] == (detail == "submitted")
+    assert episode["token_usage"]["prompt_tokens"] == (
+        len(text_calls) * text_prompt_tokens + expected_actions * 500
+    )
+    assert (
+        episode["token_usage"]["completion_tokens"]
+        == len(text_calls) * (2048 if truncated else 10) + expected_actions * 1_000
+    )
+    assert [
+        event["step_index"]
+        for event in artifact["events"]
+        if event["event_type"] == "MODEL_RESPONDED"
+        and (
+            event["payload"].get("error_code") == "OUTPUT_TRUNCATED"
+            if truncated
+            else event["payload"].get("action_kind") == "final_answer"
+        )
+    ] == list(text_calls)
+    assert not any(
+        event["event_type"] == "TOOL_STARTED" and event["step_index"] in text_calls
+        for event in artifact["events"]
+    )
+    corrections = [
+        (event["step_index"], event["payload"]["action_correction"])
+        for event in artifact["events"]
+        if event["event_type"] == "MODEL_REQUESTED" and "action_correction" in event["payload"]
+    ]
+    assert corrections == [
+        (call + 1, number) for number, call in enumerate(text_calls, 1) if call < expected_calls
+    ]
+    if corrections:
+        first = corrections[0][0]
+        fallback_context = provider.inputs[first - 1][-1].content
+        assert isinstance(fallback_context, dict)
+        assert fallback_context["recent_observations"] == [
+            message.content
+            for message in provider.inputs[first - 2]
+            if message.role in ("tool", "user")
+        ]
+    structured_requests = [
+        event["step_index"]
+        for event in artifact["events"]
+        if event["event_type"] == "MODEL_REQUESTED"
+        and event["payload"].get("action_mode") == "structured_text"
+    ]
+    assert structured_requests == list(range(text_calls[0] + 1, expected_calls + 1))
+    structured_actions = [
+        event["step_index"]
+        for event in artifact["events"]
+        if event["event_type"] == "MODEL_RESPONDED"
+        and event["payload"].get("action_source") == "structured_text"
+    ]
+    assert structured_actions == [step for step in structured_requests if step not in text_calls]
+    assert "offline response without a tool" not in response.text
 
 
 def test_real_gallery_default_budget_can_finish_the_saved_detour(
@@ -448,7 +702,9 @@ def test_real_gallery_default_budget_can_finish_the_saved_detour(
             ),
         )
     assert response.status_code == 201
-    provider_factory.assert_called_once_with(timeout=60.0, min_request_interval=13.0)
+    provider_factory.assert_called_once_with(
+        timeout=60.0, min_request_interval=13.0, reasoning_split=True, compact_message_json=True
+    )
     artifact = response.json()["artifact"]
     assert artifact["evaluation"]["success"] is True, artifact["episode"]["detail"]
     assert artifact["evaluation"]["metrics"]["illegal_action_count"] == 1
@@ -694,6 +950,31 @@ def test_pair_judge_checks_sources_citations_and_reloads_saved_results(
         app.dependency_overrides[get_episode_service] = lambda: service
 
 
+def test_gridworld_manifest_reads_and_replacements_share_guard(
+    product_client: tuple[TestClient, EpisodeService],
+) -> None:
+    _, service = product_client
+    path = service._batch_path(uuid4())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}", encoding="utf-8")
+    plan = Mock(batch_id=uuid4())
+    plan.model_dump_json.return_value = "{}"
+
+    def check_guard(*args: object, **kwargs: object) -> str:
+        assert service._batch_manifest_lock.locked()
+        return "{}"
+
+    with patch.object(Path, "read_text", side_effect=check_guard) as read:
+        service.gridworld_batches()
+        read.assert_called_once()
+    malformed = service.gridworld_batches(UUID(path.stem))
+    assert not malformed.items and malformed.skipped_count == 1
+    with patch("apps.api.service.write_text_atomically", side_effect=check_guard) as write:
+        service._save_gridworld_batch(plan)
+        write.assert_called_once()
+    assert not service._batch_manifest_lock.locked()
+
+
 @pytest.mark.parametrize("unavailable", [False, True])
 def test_fixed_gridworld_batch_persists_four_slots_and_reuses_saved_rows(
     product_client: tuple[TestClient, EpisodeService],
@@ -748,6 +1029,12 @@ def test_fixed_gridworld_batch_persists_four_slots_and_reuses_saved_rows(
         try:
             assert client.post(endpoint, json={"schema_version": "1.0"}).status_code == 400
             view = client.get(endpoint).json()["items"][0]
+            query = {"batch_id": batch_id}
+            with patch.object(Path, "glob", side_effect=AssertionError("Unexpected scan")):
+                assert client.get(endpoint, params=query).json()["items"] == [view]
+                missing = client.get(endpoint, params={"batch_id": str(uuid4())}).json()
+                assert missing["items"] == [] and missing["skipped_count"] == 0
+            assert client.get(endpoint, params={"batch_id": "invalid"}).status_code == 422
             assert [run["status"] for run in view["runs"]] == [
                 "running",
                 "queued",
@@ -759,6 +1046,7 @@ def test_fixed_gridworld_batch_persists_four_slots_and_reuses_saved_rows(
                 artifacts_dir=service.artifacts_dir, database_path=service._sqlite_store.path
             )
             stranded = restarted.gridworld_batches().items[0]
+            assert restarted.gridworld_batches(UUID(batch_id)).items == [stranded]
             assert [run.status for run in stranded.runs] == [
                 "interrupted",
                 "not_started",
@@ -773,6 +1061,9 @@ def test_fixed_gridworld_batch_persists_four_slots_and_reuses_saved_rows(
             view = client.get(endpoint).json()["items"][0]
         assert not view["running"]
         assert view["batch_id"] == batch_id
+        with patch.object(service, "get_episode", wraps=service.get_episode) as reads:
+            assert client.get(endpoint, params=query).json()["items"] == [view]
+            assert reads.call_count == len(expected_models) <= 4
         assert [run["status"] for run in view["runs"]] == [
             "completed",
             "failed",
@@ -793,9 +1084,7 @@ def test_fixed_gridworld_batch_persists_four_slots_and_reuses_saved_rows(
 
 def test_demo_service_keeps_gridworld_fake_only(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only")
     demo = DemoService(artifacts_dir=tmp_path)
     assert {model.provider for model in demo.get_meta().models} == {"fake"}
     request = CreateEpisodeRequest.model_validate(_real_episode_request())
@@ -803,13 +1092,6 @@ def test_demo_service_keeps_gridworld_fake_only(
         with pytest.raises(ValueError, match="Fake models only"):
             asyncio.run(demo.execute_episode(request))
     provider_factory.assert_not_called()
-    paid = CreateEpisodeRequest.model_validate(
-        _real_episode_request(provider="deepseek", model="deepseek-flash")
-    )
-    with patch("apps.api.service.DeepSeekModelProvider") as direct:
-        with pytest.raises(ValueError, match="DeepSeek"):
-            asyncio.run(demo.execute_episode(paid))
-        direct.assert_not_called()
 
 
 def test_real_gridworld_network_failure_is_saved_and_cannot_resume_or_rerun(
@@ -1095,29 +1377,6 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--crash-grid
     _crash_gridworld_after_actions(
         Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4]), UUID(sys.argv[5])
     )
-
-
-def test_jdcloud_gridworld_single(
-    product_client: tuple[TestClient, EpisodeService], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    client, _ = product_client
-    model = "deepseek-v4.1-flash-1214-a"
-    monkeypatch.setenv("JDCLOUD_BASE_URL", "https://modelservice.jdcloud.com/v1")
-    monkeypatch.setenv("JDCLOUD_MODEL", model)
-    monkeypatch.setenv("JDCLOUD_API_KEY", "jd-test-only")
-    catalog = client.get("/api/v1/meta").json()
-    grid = next(task for task in catalog["tasks"] if task["suite"] == "gridworld")
-    assert model in grid["allowed_model_ids"]
-    req = _real_episode_request(provider="jdcloud", model=model)
-    with patch(
-        "apps.api.service.JDCloudModelProvider", return_value=LocalGridWorldModelSubstitute()
-    ) as factory:
-        response = client.post("/api/v1/episodes", json=req)
-    assert response.status_code == 201, response.text
-    factory.assert_called_once_with(required_tool=True, timeout=30.0, compact_message_json=False)
-    result = response.json()["artifact"]
-    assert result["agent"]["model"]["provider"] == "jdcloud"
-    assert result["evaluation"]["success"]
 
 
 def test_deepseek_catalog_and_gridworld_single_use_the_direct_provider(

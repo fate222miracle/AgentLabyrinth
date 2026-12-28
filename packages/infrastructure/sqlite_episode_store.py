@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from time import time_ns
 from typing import Any, Literal
@@ -17,14 +20,12 @@ from sqlalchemy import (
     String,
     Table,
     Text,
-    case,
     create_engine,
     event,
-    func,
     inspect,
     select,
 )
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Engine, Row
 
 from packages.application.checkpoint import (
     EpisodeCheckpoint,
@@ -120,7 +121,139 @@ def _terminal_checkpoint_transition(
     return expected == current
 
 
-class SQLiteEpisodeStore:
+def _episode_row(connection: Connection, episode_id: UUID) -> Row[Any] | None:
+    return connection.execute(
+        select(
+            _episodes.c.kind, _episodes.c.payload, _episodes.c.sha256, _episodes.c.fake_scenario
+        ).where(_episodes.c.episode_id == str(episode_id))
+    ).one_or_none()
+
+
+def _needs_write(
+    row: Row[Any] | None,
+    checked: EpisodeCheckpoint | EpisodeArtifact,
+    fake_scenario: str | None,
+) -> bool:
+    """Reject invalid transitions and skip exact replays."""
+    if row is None:
+        return True
+    _checked_payload(row.payload, row.sha256)
+    if row.kind == "finished":
+        if isinstance(checked, EpisodeCheckpoint):
+            raise ValueError("Episode already completed")
+        if EpisodeArtifact.model_validate_json(row.payload) != checked:
+            raise ValueError("Completed Episode cannot be overwritten")
+        return False
+    if row.kind != "checkpoint":
+        raise ValueError("Stored Episode kind invalid")
+    previous = EpisodeCheckpoint.model_validate_json(row.payload)
+    previous.validate_integrity()
+    if isinstance(checked, EpisodeCheckpoint) and previous == checked:
+        return False
+    same_config = (
+        previous.agent == checked.agent
+        and previous.task == checked.task
+        and previous.run_config == checked.run_config
+    )
+    prefix_matches = checked.events[: len(previous.events)] == previous.events
+    if isinstance(checked, EpisodeCheckpoint):
+        extends = len(previous.events) < len(checked.events) and prefix_matches
+        if (
+            previous.episode_id != checked.episode_id
+            or not same_config
+            or previous.fake_scenario != checked.fake_scenario
+            or not (extends or _terminal_checkpoint_transition(previous, checked))
+        ):
+            raise ValueError("Checkpoint does not extend the saved safety point")
+    elif (
+        previous.episode_id != checked.episode.episode_id
+        or not same_config
+        or row.fake_scenario != fake_scenario
+        or not prefix_matches
+    ):
+        raise ValueError("Completed Episode does not match its safety point")
+    return True
+
+
+class RelationalEpisodeStore(ABC):
+    """Storage-independent Episode validation and checked reads for SQL backends."""
+
+    engine: Engine
+
+    @abstractmethod
+    def _save_episode(
+        self,
+        checked: EpisodeCheckpoint | EpisodeArtifact,
+        payload: str,
+        digest: str,
+        fake_scenario: str | None,
+    ) -> None: ...
+
+    def save(
+        self,
+        state: SessionState,
+        agent: AgentSpec,
+        task: TaskSpec,
+        config: RunConfig,
+        recorder: JsonTraceRecorder,
+        fake_scenario: str | None = None,
+    ) -> None:
+        self.save_checkpoint(build_checkpoint(state, agent, task, config, recorder, fake_scenario))
+
+    def save_checkpoint(self, checkpoint: EpisodeCheckpoint) -> None:
+        checkpoint.validate_integrity()
+        payload, digest = _serialized(checkpoint)
+        checked = EpisodeCheckpoint.model_validate_json(payload)
+        checked.validate_integrity()
+        self._save_episode(checked, payload, digest, checkpoint.fake_scenario)
+
+    def load_checkpoint(self, episode_id: UUID) -> EpisodeCheckpoint:
+        row = self._row(episode_id)
+        if row is None or row.kind != "checkpoint":
+            raise FileNotFoundError("Episode checkpoint does not exist")
+        _checked_payload(row.payload, row.sha256)
+        checkpoint = EpisodeCheckpoint.model_validate_json(row.payload)
+        if checkpoint.episode_id != episode_id:
+            raise ValueError("Stored Episode identity mismatch")
+        checkpoint.validate_integrity()
+        return checkpoint
+
+    def save_completed(
+        self, artifact: EpisodeArtifact, *, fake_scenario: str | None = None
+    ) -> None:
+        episode_id = artifact.episode.episode_id
+        validate_completed_episode(artifact, episode_id)
+        payload, digest = _serialized(artifact)
+        checked = EpisodeArtifact.model_validate_json(payload)
+        validate_completed_episode(checked, episode_id)
+        self._save_episode(checked, payload, digest, fake_scenario)
+
+    def load_completed(self, episode_id: UUID) -> EpisodeArtifact | None:
+        artifact, _ = self.load_completed_version(episode_id)
+        return artifact
+
+    def load_completed_version(
+        self, episode_id: UUID, *, known_digest: str | None = None
+    ) -> tuple[EpisodeArtifact | None, str | None]:
+        """Return a checked version, omitting the artifact only if absent or unchanged."""
+        row = self._row(episode_id)
+        if row is None or row.kind == "checkpoint":
+            return None, None
+        if row.kind != "finished":
+            raise ValueError("Stored Episode kind invalid")
+        _checked_payload(row.payload, row.sha256)
+        if row.sha256 == known_digest:
+            return None, row.sha256
+        artifact = EpisodeArtifact.model_validate_json(row.payload)
+        validate_completed_episode(artifact, episode_id)
+        return artifact, row.sha256
+
+    def _row(self, episode_id: UUID) -> Row[Any] | None:
+        with self.engine.connect() as connection:
+            return _episode_row(connection, episode_id)
+
+
+class SQLiteEpisodeStore(RelationalEpisodeStore):
     """Store one immutable result or one extend-only safety point per Episode."""
 
     def __init__(self, path: Path) -> None:
@@ -140,7 +273,13 @@ class SQLiteEpisodeStore:
         self._upgrade()
 
     def _upgrade(self) -> None:
-        allowed = {"alembic_version", "episode_records", "artifact_records", _pair_reviews.name}
+        allowed = {
+            "alembic_version",
+            "episode_records",
+            "artifact_records",
+            _pair_reviews.name,
+            "cooperative_comparisons",
+        }
         with self.engine.connect() as connection:
             tables = set(inspect(connection).get_table_names())
             if tables - allowed or ("episode_records" in tables) != ("alembic_version" in tables):
@@ -432,10 +571,11 @@ class SQLiteEpisodeStore:
             values = connection.execute(statement.order_by(_records.c.record_id)).scalars()
             return [UUID(value) for value in values]
 
-    def _write_connection(self) -> Connection:
-        connection = self.engine.connect()
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
-        return connection
+    @contextmanager
+    def _write_connection(self) -> Iterator[Connection]:
+        with self.engine.connect() as connection:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            yield connection
 
     def status(self, episode_id: UUID) -> Literal["checkpoint", "finished"] | None:
         with self.engine.connect() as connection:
@@ -444,191 +584,77 @@ class SQLiteEpisodeStore:
             ).scalar_one_or_none()
         return value if value in ("checkpoint", "finished") else None
 
-    def save(
+    def _save_episode(
         self,
-        state: SessionState,
-        agent: AgentSpec,
-        task: TaskSpec,
-        config: RunConfig,
-        recorder: JsonTraceRecorder,
-        fake_scenario: str | None = None,
+        checked: EpisodeCheckpoint | EpisodeArtifact,
+        payload: str,
+        digest: str,
+        fake_scenario: str | None,
     ) -> None:
-        self.save_checkpoint(build_checkpoint(state, agent, task, config, recorder, fake_scenario))
+        if isinstance(checked, EpisodeCheckpoint):
+            episode_id, kind = checked.episode_id, "checkpoint"
+        else:
+            episode_id, kind = checked.episode.episode_id, "finished"
 
-    def save_checkpoint(self, checkpoint: EpisodeCheckpoint) -> None:
-        checkpoint.validated_recorder()
-        payload, digest = _serialized(checkpoint)
-        checked = EpisodeCheckpoint.model_validate_json(payload)
-        checked.validated_recorder()
+        # Validate the full Trace before taking SQLite's single writer slot.
+        snapshot = self._row(episode_id)
+        changed = _needs_write(snapshot, checked, fake_scenario)
         with self._write_connection() as connection:
-            try:
-                row = connection.execute(
-                    select(
-                        _episodes.c.kind,
-                        _episodes.c.payload,
-                        _episodes.c.sha256,
-                    ).where(_episodes.c.episode_id == str(checkpoint.episode_id))
-                ).one_or_none()
-                if row is not None:
-                    if row.kind != "checkpoint":
-                        raise ValueError("Episode already completed")
-                    _checked_payload(row.payload, row.sha256)
-                    previous = EpisodeCheckpoint.model_validate_json(row.payload)
-                    previous.validated_recorder()
-                    if previous == checked:
-                        connection.commit()
-                        return
-                    trace_extends = (
-                        len(previous.events) < len(checked.events)
-                        and checked.events[: len(previous.events)] == previous.events
+            current = _episode_row(connection, episode_id)
+            # Compare the payload too: a stored digest alone cannot detect damaged bytes.
+            if current != snapshot:
+                changed = _needs_write(current, checked, fake_scenario)
+            if not changed:
+                return
+            values = dict(kind=kind, payload=payload, sha256=digest, updated_at_ns=time_ns())
+            if current is None:
+                connection.execute(
+                    _episodes.insert().values(
+                        episode_id=str(episode_id), fake_scenario=fake_scenario, **values
                     )
-                    terminal_transition = _terminal_checkpoint_transition(previous, checked)
-                    if (
-                        previous.episode_id != checked.episode_id
-                        or previous.agent != checked.agent
-                        or previous.task != checked.task
-                        or previous.run_config != checked.run_config
-                        or previous.fake_scenario != checked.fake_scenario
-                        or not (trace_extends or terminal_transition)
-                    ):
-                        raise ValueError("Checkpoint does not extend the saved safety point")
-                    connection.execute(
-                        _episodes.update()
-                        .where(_episodes.c.episode_id == str(checkpoint.episode_id))
-                        .values(payload=payload, sha256=digest, updated_at_ns=time_ns())
-                    )
-                else:
-                    connection.execute(
-                        _episodes.insert().values(
-                            episode_id=str(checkpoint.episode_id),
-                            kind="checkpoint",
-                            payload=payload,
-                            sha256=digest,
-                            fake_scenario=checkpoint.fake_scenario,
-                            updated_at_ns=time_ns(),
-                        )
-                    )
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
-            finally:
-                connection.close()
-
-    def load_checkpoint(self, episode_id: UUID) -> EpisodeCheckpoint:
-        row = self._row(episode_id)
-        if row is None or row.kind != "checkpoint":
-            raise FileNotFoundError("Episode checkpoint does not exist")
-        _checked_payload(row.payload, row.sha256)
-        checkpoint = EpisodeCheckpoint.model_validate_json(row.payload)
-        if checkpoint.episode_id != episode_id:
-            raise ValueError("Stored Episode identity mismatch")
-        checkpoint.validated_recorder()
-        return checkpoint
-
-    def save_completed(
-        self, artifact: EpisodeArtifact, *, fake_scenario: str | None = None
-    ) -> None:
-        episode_id = artifact.episode.episode_id
-        validate_completed_episode(artifact, episode_id)
-        payload, digest = _serialized(artifact)
-        checked = EpisodeArtifact.model_validate_json(payload)
-        validate_completed_episode(checked, episode_id)
-        with self._write_connection() as connection:
-            try:
-                row = connection.execute(
-                    select(
-                        _episodes.c.kind,
-                        _episodes.c.payload,
-                        _episodes.c.sha256,
-                        _episodes.c.fake_scenario,
-                    ).where(_episodes.c.episode_id == str(episode_id))
-                ).one_or_none()
-                if row is not None and row.kind == "finished":
-                    _checked_payload(row.payload, row.sha256)
-                    if EpisodeArtifact.model_validate_json(row.payload) != checked:
-                        raise ValueError("Completed Episode cannot be overwritten")
-                    connection.commit()
-                    return
-                if row is not None:
-                    _checked_payload(row.payload, row.sha256)
-                    checkpoint = EpisodeCheckpoint.model_validate_json(row.payload)
-                    checkpoint.validated_recorder()
-                    if (
-                        checkpoint.episode_id != episode_id
-                        or checkpoint.agent != checked.agent
-                        or checkpoint.task != checked.task
-                        or checkpoint.run_config != checked.run_config
-                        or row.fake_scenario != fake_scenario
-                        or checked.events[: len(checkpoint.events)] != checkpoint.events
-                    ):
-                        raise ValueError("Completed Episode does not match its safety point")
-                    connection.execute(
-                        _episodes.update()
-                        .where(_episodes.c.episode_id == str(episode_id))
-                        .values(
-                            kind="finished",
-                            payload=payload,
-                            sha256=digest,
-                            fake_scenario=row.fake_scenario,
-                            updated_at_ns=time_ns(),
-                        )
-                    )
-                else:
-                    connection.execute(
-                        _episodes.insert().values(
-                            episode_id=str(episode_id),
-                            kind="finished",
-                            payload=payload,
-                            sha256=digest,
-                            fake_scenario=fake_scenario,
-                            updated_at_ns=time_ns(),
-                        )
-                    )
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
-            finally:
-                connection.close()
-
-    def load_completed(self, episode_id: UUID) -> EpisodeArtifact | None:
-        row = self._row(episode_id)
-        if row is None or row.kind == "checkpoint":
-            return None
-        if row.kind != "finished":
-            raise ValueError("Stored Episode kind invalid")
-        _checked_payload(row.payload, row.sha256)
-        artifact = EpisodeArtifact.model_validate_json(row.payload)
-        validate_completed_episode(artifact, episode_id)
-        return artifact
+                )
+            else:
+                connection.execute(
+                    _episodes.update()
+                    .where(_episodes.c.episode_id == str(episode_id))
+                    .values(**values)
+                )
+            connection.commit()
 
     def recent_completed_ids(self, environment_version: str, *, limit: int) -> list[UUID]:
-        """Find recent saved runs for one environment without loading their traces."""
-        environment = case(
-            (
-                func.json_valid(_episodes.c.payload),
-                func.json_extract(_episodes.c.payload, "$.run_config.environment_version"),
-            )
-        )
+        """Order small keys first, then parse only as far as the requested matches."""
+        # LIMIT -1 keeps SQLite from flattening the ordered scan into a full JSON filter.
+        # ponytail: sorting still scans metadata; consider an index if this dominates.
         with self.engine.connect() as connection:
-            values = connection.execute(
-                select(_episodes.c.episode_id)
-                .where(_episodes.c.kind == "finished", environment == environment_version)
-                .order_by(_episodes.c.updated_at_ns.desc(), _episodes.c.episode_id)
-                .limit(limit)
+            values = connection.exec_driver_sql(
+                """
+                SELECT recent.episode_id
+                FROM (
+                    SELECT episode_id FROM episode_records
+                    WHERE kind = 'finished'
+                    ORDER BY updated_at_ns DESC, episode_id
+                    LIMIT -1
+                ) AS recent
+                WHERE (
+                    SELECT CASE WHEN json_valid(payload)
+                        THEN json_extract(payload, '$.run_config.environment_version') END
+                    FROM episode_records WHERE episode_id = recent.episode_id
+                ) = ?
+                LIMIT ?
+                """,
+                (environment_version, limit),
             ).scalars()
             return [UUID(value) for value in values]
 
-    def checkpoint_ids(self, *, before_ns: int) -> list[UUID]:
+    def checkpoint_times(self) -> dict[UUID, int]:
+        """Read checkpoint identities and update times in one snapshot."""
         with self.engine.connect() as connection:
             values = connection.execute(
-                select(_episodes.c.episode_id)
+                select(_episodes.c.episode_id, _episodes.c.updated_at_ns)
                 .where(_episodes.c.kind == "checkpoint")
-                .where(_episodes.c.updated_at_ns < before_ns)
                 .order_by(_episodes.c.episode_id)
-            ).scalars()
-            return [UUID(value) for value in values]
+            )
+            return {UUID(key): updated for key, updated in values}
 
     def fake_scenario(self, episode_id: UUID) -> str | None:
         with self.engine.connect() as connection:
@@ -649,14 +675,3 @@ class SQLiteEpisodeStore:
             if restored.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                 target.unlink(missing_ok=True)
                 raise ValueError("SQLite backup integrity check failed")
-
-    def _row(self, episode_id: UUID) -> Any | None:
-        with self.engine.connect() as connection:
-            return connection.execute(
-                select(
-                    _episodes.c.kind,
-                    _episodes.c.payload,
-                    _episodes.c.sha256,
-                    _episodes.c.fake_scenario,
-                ).where(_episodes.c.episode_id == str(episode_id))
-            ).one_or_none()

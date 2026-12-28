@@ -1,0 +1,63 @@
+# ADR-065 isolated lab. Never import the everyday .env or mount the product volume.
+name: agentlabyrinth-worker-lab
+
+x-backend: &backend
+  image: agentlabyrinth-worker-lab-backend
+  init: true
+  volumes:
+    - lab-runs:/app/artifacts
+
+services:
+  gridworker:
+    <<: *backend
+    build:
+      context: .
+      target: backend
+    command: ["python", "-m", "uvicorn", "apps.api.gridworld_worker:app", "--host", "0.0.0.0", "--port", "8100"]
+    networks: [execution]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8100/health',timeout=3).close()"]
+      interval: 3s
+      timeout: 5s
+      retries: 12
+
+  api:
+    <<: *backend
+    pull_policy: never
+    depends_on:
+      gridworker:
+        condition: service_healthy
+    environment:
+      AGENTLABYRINTH_WORKER_LAB: "1"
+      AGENTLABYRINTH_GRIDWORLD_WORKER: "${LAB_DIRECT:-1}"
+      AGENTLABYRINTH_FAKE_GRIDWORLD_THREAD: "${LAB_THREAD:-0}"
+      AGENTLABYRINTH_E2E_WEB_PORT: "${LAB_PORT:-4175}"
+    ports:
+      - "127.0.0.1:${LAB_PORT:-4175}:4173"
+    networks: [default, execution]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/meta',timeout=5).close()"]
+      interval: 3s
+      timeout: 7s
+      retries: 12
+
+  web:
+    image: agentlabyrinth-worker-lab-web
+    build:
+      context: .
+      target: web
+    network_mode: service:api
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/v1/meta').then(r=>process.exit(r.ok?0:1))"]
+      interval: 3s
+      timeout: 7s
+      retries: 12
+
+networks:
+  execution:
+    internal: true
+volumes:
+  lab-runs:

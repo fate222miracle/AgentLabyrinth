@@ -4,7 +4,12 @@ from collections.abc import Callable
 
 from packages.domain.models import AgentSpec, EpisodeResult, TaskSpec, TerminationReason
 from packages.domain.ports import Environment, ModelProvider, ToolValidator, TraceRecorder
-from packages.runtime.session import CheckpointFailure, EpisodeSession, SessionState
+from packages.runtime.session import (
+    CheckpointFailure,
+    EpisodeSession,
+    EpisodeSuspended,
+    SessionState,
+)
 
 
 class HandwrittenRuntime:
@@ -49,11 +54,19 @@ class HandwrittenRuntime:
                     next_node = await session.call_reflection()
                 elif next_node == "validate":
                     next_node = session.validate()
+                elif next_node == "approval" or (
+                    next_node == "execute"
+                    and session.action is not None
+                    and session.action.name == getattr(environment, "approval_tool", None)
+                ):
+                    next_node = await session.execute_approval(save_checkpoint)
                 else:
-                    next_node = await session.execute()
+                    next_node = await session.execute(save_checkpoint)
                 session.checkpoint(next_node, save_checkpoint)
-        except CheckpointFailure:
+        except (CheckpointFailure, EpisodeSuspended):
             raise
         except Exception:
+            if session.gridworld_mcp:
+                raise
             session.stop(TerminationReason.RUNTIME_ERROR, "unhandled_runtime_error")
         return session.result()

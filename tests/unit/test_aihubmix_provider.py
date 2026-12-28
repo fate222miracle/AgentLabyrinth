@@ -15,15 +15,12 @@ import pytest
 from packages.domain.models import FinalAnswer, Message, ModelConfig, ToolCall, ToolSchema
 from packages.domain.ports import ModelProviderError
 from packages.providers.aihubmix import AIHubMixModelProvider, list_available_model_ids
-from packages.providers.deepseek import (
-    JDCLOUD_BASE_URL,
-    JDCLOUD_MODEL,
-    DeepSeekModelProvider,
-    JDCloudModelProvider,
-)
+from packages.providers.deepseek import DeepSeekModelProvider
 
 
-def test_jdcloud_preserves_unicode_and_all_history_in_model_visible_json() -> None:
+def test_jdcloud_preserves_unicode_and_all_history_in_model_visible_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     call = ToolCall(call_id="1", name="search_documents", arguments={"query": "退款申请"})
     history = [
         Message(role="system", content={"constraints": ["核验完整依据", "先阅读再提交"]}),
@@ -33,8 +30,12 @@ def test_jdcloud_preserves_unicode_and_all_history_in_model_visible_json() -> No
         Message(role="assistant", content={"note": "保留证据"}),
         Message(role="user", content=r'原文 \u4e2d "双引号"'),
     ]
+    monkeypatch.delenv("JDCLOUD_API_KEY", raising=False)
     original = DeepSeekModelProvider()._format_messages(history)
-    encoded = JDCloudModelProvider()._format_messages(history)
+    monkeypatch.setenv("JDCLOUD_API_KEY", "jd-test")
+    monkeypatch.setenv("JDCLOUD_MODEL", "deepseek-v4.1-flash-1214-a")
+    monkeypatch.setenv("JDCLOUD_BASE_URL", "https://modelservice.jdcloud.com/v1")
+    encoded = DeepSeekModelProvider()._format_messages(history)
     assert len(encoded) == len(history)
     assert encoded[-1]["content"] == history[-1].content
     for i in (0, 1, 3, 4):
@@ -44,56 +45,6 @@ def test_jdcloud_preserves_unicode_and_all_history_in_model_visible_json() -> No
         assert "\\u" in original[i]["content"]
     assert encoded[2]["tool_calls"][0]["function"]["arguments"] == '{"query":"退款申请"}'
     assert encoded[2]["tool_calls"][0]["id"] == encoded[3]["tool_call_id"] == "1"
-
-
-def test_jdcloud_request_uses_only_its_own_host_model_and_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("AIHUBMIX_API_KEY", "other")
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "official")
-    monkeypatch.setenv("JDCLOUD_BASE_URL", JDCLOUD_BASE_URL)
-    monkeypatch.setenv("JDCLOUD_MODEL", JDCLOUD_MODEL)
-    monkeypatch.setenv("JDCLOUD_API_KEY", "jd-test")
-    provider = JDCloudModelProvider(required_tool=True)
-    config = ModelConfig(provider="jdcloud", model=JDCLOUD_MODEL)
-    tool = ToolSchema(
-        name="inspect",
-        description="Observe",
-        parameters={"type": "object"},
-        version="1.0",
-        risk_level="READ_ONLY",
-    )
-    with patch("urllib.request.urlopen") as send:
-        send.return_value.__enter__.return_value.read.return_value = json.dumps(
-            {
-                "choices": [
-                    {
-                        "finish_reason": "tool_calls",
-                        "message": {
-                            "tool_calls": [
-                                {"id": "call1", "function": {"name": "inspect", "arguments": "{}"}}
-                            ]
-                        },
-                    }
-                ],
-                "usage": {"prompt_tokens": 20, "completion_tokens": 3},
-            }
-        ).encode()
-        result = asyncio.run(provider.generate([], [tool], config))
-        req = send.call_args.args[0]
-        assert req.full_url == "https://modelservice.jdcloud.com/v1/chat/completions"
-        assert req.get_header("Authorization") == "Bearer jd-test"
-        assert "Authorization" not in req.headers  # Never copied onto redirects.
-        body = json.loads(req.data)
-        assert body["model"] == JDCLOUD_MODEL and body["tool_choice"] == "required"
-        assert isinstance(result.action, ToolCall)
-        assert result.estimated_cost.price_table_version == "jdcloud-unverified"
-        with pytest.raises(ModelProviderError, match="MODEL_NOT_FOUND"):
-            asyncio.run(provider.generate([], [], config.model_copy(update={"model": "other"})))
-        monkeypatch.delenv("JDCLOUD_API_KEY")
-        with pytest.raises(ModelProviderError, match="AUTHENTICATION_FAILED"):
-            asyncio.run(provider.generate([], [], config))
-        send.assert_called_once()
 
 
 @pytest.mark.parametrize("operation", ["catalog", "completion"])
@@ -573,6 +524,54 @@ def test_request_pacing_reserves_start_times() -> None:
             with pytest.raises(ModelProviderError):
                 provider._send_http_request({}, "test-key")
         assert [call.args[0] for call in sleep.call_args_list] == [0, 13]
+
+
+def test_compact_message_json_preserves_model_visible_values() -> None:
+    messages = [
+        Message(role="system", content={"goal": "read a: b", "constraints": []}),
+        Message(role="user", content={"known_cells": [{"x": 1, "y": 3}], "visible_targets": []}),
+        Message(
+            role="assistant",
+            tool_calls=(ToolCall(name="inspect", call_id="visible", arguments={}),),
+        ),
+        Message(role="tool", tool_call_id="visible", content={"position": [1, 3], "key": None}),
+        Message(role="user", content="keep literal whitespace: a, b"),
+    ]
+    standard = AIHubMixModelProvider()._format_messages(messages)
+    compact = AIHubMixModelProvider(compact_message_json=True)._format_messages(messages)
+    for index in (0, 1, 3):
+        assert len(compact[index]["content"]) < len(standard[index]["content"])
+        assert json.loads(compact[index]["content"]) == json.loads(standard[index]["content"])
+        assert {**compact[index], "content": standard[index]["content"]} == standard[index]
+    assert compact[2] == standard[2]
+    assert compact[4] == standard[4]
+
+
+def test_jdcloud_routing_is_pinned(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "official-test")
+    monkeypatch.setenv("JDCLOUD_API_KEY", "relay-test")
+    model = "deepseek-v4.1-flash-1214-a"
+    monkeypatch.setenv("JDCLOUD_MODEL", model)
+    config = ModelConfig(provider="deepseek", model="jdcloud/" + model)
+    provider = DeepSeekModelProvider()
+    with patch.object(AIHubMixModelProvider, "_send_http_request") as send:
+        send.return_value = {
+            "choices": [{"finish_reason": "stop", "message": {"content": "ok"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 1},
+        }
+        response = asyncio.run(provider.generate([], [], config))
+        assert send.call_args.args[0]["model"] == model
+        assert send.call_args.args[1] == "relay-test"
+        assert provider._base_url == "https://modelservice.jdcloud.com/v1"
+        assert response.estimated_cost.price_table_version == "jdcloud-unverified"
+        official = ModelConfig(provider="deepseek", model="deepseek-flash")
+        with pytest.raises(ModelProviderError, match="AUTHENTICATION_FAILED"):
+            asyncio.run(provider.generate([], [], official))
+        monkeypatch.setenv("JDCLOUD_BASE_URL", "https://example.invalid/v1")
+        for client, request in [(provider, config), (DeepSeekModelProvider(), official)]:
+            with pytest.raises(ModelProviderError, match="AUTHENTICATION_FAILED"):
+                asyncio.run(client.generate([], [], request))
+        send.assert_called_once()
 
 
 def test_deepseek_uses_its_own_key_and_native_tool_choice(monkeypatch: pytest.MonkeyPatch) -> None:

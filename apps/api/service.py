@@ -5,19 +5,23 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import threading
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic, time_ns
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4, uuid5
 
+from apps.api.cooperative import CooperativeComparisons
+from apps.api.episode_lock import claim_episode, episode_is_active
 from apps.api.gridworld_batch import MODELS, BatchList, BatchPlan, BatchResult, BatchRun, BatchView
+from apps.api.interactive import InteractiveEpisodes
 from apps.api.schemas import (
     ALLOWED_FAKE_SCENARIOS,
     GRIDWORLD_ALLOWED_MODEL_IDS,
+    CatalogIssue,
     CreateEpisodeRequest,
     CreateEpisodeReviewRequest,
     CreateExperimentRequest,
@@ -30,6 +34,8 @@ from apps.api.schemas import (
     FaultProfile,
     GridWorldComparisonResponse,
     GridWorldComparisonRow,
+    GridWorldExecutionView,
+    GridWorldRealExecutionView,
     GridWorldReviewListResponse,
     MetaResponse,
     ModelOption,
@@ -77,6 +83,10 @@ from packages.application.review import (
 )
 from packages.application.trace import content_hash, read_artifact, write_text_atomically
 from packages.domain.models import (
+    DEEPSEEK_MODEL_IDS,
+    GRIDWORLD_ACTION_PROMPT_VERSION,
+    GRIDWORLD_GALLERY_ACTION_PROMPT_VERSION,
+    JDCLOUD_MODELS,
     AgentSpec,
     Budget,
     ContextPolicy,
@@ -86,8 +96,6 @@ from packages.domain.models import (
     ModelConfig,
     ModelResponse,
     PlanningConfig,
-    ProviderName,
-    RealProviderName,
     ReflectionConfig,
     RunConfig,
     RuntimeBackend,
@@ -139,29 +147,27 @@ from packages.environments.gridworld.environment import (
 from packages.environments.gridworld.environment import (
     SOURCE_TOKEN_BUDGET as GRIDWORLD_SOURCE_TOKEN_BUDGET,
 )
+from packages.environments.gridworld.environment import TASK_NAME as GRIDWORLD_TUTORIAL_TASK_NAME
 from packages.environments.gridworld.environment import (
     GridWorldEnvironment,
 )
 from packages.environments.gridworld.evaluator import GridWorldKeyDoorEvaluator
+from packages.environments.gridworld.mcp_environment import MCPGridWorldEnvironment
 from packages.environments.tool_lab.environment import (
     TOOL_LAB_TOOL_SET_VERSION,
     TOOL_LAB_TOOL_SET_VERSIONS,
     ToolLabEnvironment,
     create_tool_lab_registry,
 )
+from packages.environments.tool_lab.interactive import TASK as APPROVAL_TASK
 from packages.environments.tool_lab.mcp import MCP_DISCONNECTED_URL, MCPToolLabEnvironment
 from packages.evaluation.bfcl import BFCLEvaluator
 from packages.evaluation.order_status import OrderStatusEvaluator
 from packages.providers.aihubmix import AIHubMixModelProvider, list_available_model_ids
-from packages.providers.deepseek import (
-    DEEPSEEK_MODEL,
-    JDCLOUD_MODEL,
-    DeepSeekModelProvider,
-    JDCloudModelProvider,
-    jdcloud_configured,
-)
+from packages.providers.deepseek import DeepSeekModelProvider, configured_deepseek_model
 from packages.providers.fake import FakeModelProvider
 from packages.providers.gridworld_fake import GridWorldFakeProvider
+from packages.providers.jdcloud import JDCloudModelProvider, jdcloud_enabled
 from packages.runtime.factory import create_runtime, runtime_version
 from packages.tools.executor import ToolExecutor
 from packages.tools.registry import DefaultToolValidator
@@ -210,22 +216,36 @@ class EpisodeService:
         live_model_catalog: bool = False,
         tool_set_version: str = TOOL_LAB_TOOL_SET_VERSION,
         database_path: Path | None = None,
+        episode_store: EpisodeStore | None = None,
     ) -> None:
+        if database_path is not None and episode_store is not None:
+            raise ValueError("Choose one Episode store")
         if tool_set_version not in TOOL_LAB_TOOL_SET_VERSIONS:
             raise ValueError("Unsupported ToolLab tool description version")
         self.tool_set_version = tool_set_version
         self.artifacts_dir = artifacts_dir or DEFAULT_ARTIFACTS_DIR
         self.tasks_dir = tasks_dir or DEFAULT_TASKS_DIR
         self.models_path = models_path or DEFAULT_MODELS_PATH
+        self._mcp_locks = self.artifacts_dir / "checkpoints" / ".locks"
         self.live_model_catalog = live_model_catalog
         self._sqlite_store: SQLiteEpisodeStore | None = None
+        self.cooperative: CooperativeComparisons | None = None
         if database_path is not None:
+            from packages.infrastructure.cooperative_store import CooperativeComparisonStore
             from packages.infrastructure.sqlite_episode_store import SQLiteEpisodeStore as Store
 
             self._sqlite_store = Store(database_path)
-        self._episode_store: EpisodeStore = self._sqlite_store or CheckpointStore(
-            self.artifacts_dir / "checkpoints"
+            db = database_path.resolve()
+            self._mcp_locks = db.with_name(db.name + ".locks")
+            self.cooperative = CooperativeComparisons(
+                CooperativeComparisonStore(self._sqlite_store.engine), self.artifacts_dir
+            )
+        self._episode_store: EpisodeStore = (
+            episode_store
+            or self._sqlite_store
+            or CheckpointStore(self.artifacts_dir / "checkpoints")
         )
+        self.interactive = InteractiveEpisodes(self._episode_store, self.artifacts_dir)
         self._live_model_ids: set[str] = set()
         self._model_catalog_expires_at = 0.0
         self._model_catalog_status = "static"
@@ -239,8 +259,9 @@ class EpisodeService:
         self._resuming: set[UUID] = set()
         self._gridworld_batch: asyncio.Task[None] | None = None
         self._gridworld_batch_id: UUID | None = None
+        self._comparison_rows: dict[UUID, tuple[str, GridWorldComparisonRow]] = {}
         self._gridworld_batch_lock = asyncio.Lock()
-        # Windows can deny atomic replacement while the progress endpoint reads the file.
+        # Windows can reject replacement while a progress reader holds the manifest open.
         self._batch_manifest_lock = threading.Lock()
         self._resuming_experiments: set[UUID] = set()
 
@@ -424,19 +445,41 @@ class EpisodeService:
                     self._model_catalog_expires_at = now + 30
             return self._live_model_ids
 
-    def _configured_model_ids(self, *, catalog_optional: bool = False) -> set[str]:
-        """Read the curated free-model shortlist from the single catalog file."""
+    def _read_model_catalog(self) -> tuple[list[ModelOption], str, set[str], bool]:
+        """Use the same validated entries for discovery and model admission."""
         try:
             data = json.loads(self.models_path.read_text(encoding="utf-8"))
-            return {
-                item["id"]
-                for item in data.get("models", [])
-                if item.get("provider") == "aihubmix"
-                and isinstance(item.get("id"), str)
-                and (not catalog_optional or item.get("allow_catalog_missing") is True)
-            }
-        except (OSError, ValueError, TypeError):
-            return set()
+            if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+                raise ValueError("Invalid catalog")
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning("Local model catalog unavailable")
+            return [], "coding-minimax-m2.7-free", set(), True
+
+        models: list[ModelOption] = []
+        exceptions: set[str] = set()
+        for item in data["models"]:
+            try:
+                model = ModelOption.model_validate(item)
+            except ValueError:
+                continue
+            if (model.id == "fake") != (model.provider == "fake"):
+                continue
+            if not model.id.strip() or not model.name.strip():
+                continue
+            models.append(model)
+            if model.provider == "aihubmix" and item.get("allow_catalog_missing") is True:
+                exceptions.add(model.id)
+        incomplete = not models or len(models) != len(data["models"])
+        if incomplete:
+            logging.getLogger(__name__).warning("Skipped invalid local model entries")
+        default = data.get("default_model", "coding-minimax-m2.7-free")
+        return models, default if isinstance(default, str) else "fake", exceptions, incomplete
+
+    def _configured_model_ids(self, *, catalog_optional: bool = False) -> set[str]:
+        models, _, exceptions, _ = self._read_model_catalog()
+        if catalog_optional:
+            return exceptions
+        return {model.id for model in models if model.provider == "aihubmix"}
 
     def _get_task(self, task_id: str) -> TaskSpec:
         """Resolve only catalog entries; user input is never used as a path."""
@@ -608,7 +651,7 @@ class EpisodeService:
 
     @staticmethod
     def _gridworld_agent(
-        provider: ProviderName = "fake",
+        provider: Literal["fake", "aihubmix", "deepseek", "jdcloud"] = "fake",
         model: str = "gridworld-fake-v1",
         *,
         max_actions: int = GRIDWORLD_MAX_ACTIONS,
@@ -630,6 +673,9 @@ class EpisodeService:
                 "schema_version": _backend_revision("handwritten"),
                 "runtime_backend": "handwritten",
                 "runtime_strategy": "handwritten",
+                "prompt_version": (
+                    GRIDWORLD_ACTION_PROMPT_VERSION if provider != "fake" else source.prompt_version
+                ),
                 "model": source.model.model_copy(
                     update={
                         "schema_version": "1.1",
@@ -719,21 +765,13 @@ class EpisodeService:
             else self.tool_set_version
         )
 
-    def _load_configured_models(self) -> tuple[list[ModelOption], str]:
+    def _load_configured_models(self) -> tuple[list[ModelOption], str, bool]:
         """Load models from catalog JSON with fallback and dynamic upstream discovery."""
-        default_model = "coding-minimax-m2.7-free"
-        models: list[ModelOption] = []
-        if self.models_path.is_file():
-            try:
-                data = json.loads(self.models_path.read_text(encoding="utf-8"))
-                default_model = data.get("default_model", default_model)
-                for item in data.get("models", []):
-                    models.append(ModelOption.model_validate(item))
-            except Exception:
-                pass
-
+        models, default_model, exceptions, incomplete = self._read_model_catalog()
         if not models:
-            models = [
+            # Keep the existing built-in fallback separate from configured permissions.
+            default_model = "coding-minimax-m2.7-free"
+            models.append(
                 ModelOption(
                     id="coding-minimax-m2.7-free",
                     name="Coding MiniMax M2.7 Free",
@@ -741,21 +779,21 @@ class EpisodeService:
                     is_default=True,
                     is_experimental=False,
                     notes="当前默认免费模型；可用性以 AIHubMix 当前目录与账号配额为准",
-                ),
+                )
+            )
+        if not any(m.provider == "fake" and m.id == "fake" for m in models):
+            models.append(
                 ModelOption(
                     id="fake",
                     name="Fake / Mock Engine (离线测试)",
                     provider="fake",
-                    is_default=False,
-                    is_experimental=False,
                     notes="确定性离线模拟场景，无需 API Key 与网络连接",
                     scenarios=sorted(ALLOWED_FAKE_SCENARIOS),
-                ),
-            ]
+                )
+            )
 
         if self.live_model_catalog:
             live_ids = self._get_live_model_ids()
-            exceptions = self._configured_model_ids(catalog_optional=True)
             models = [
                 model
                 for model in models
@@ -772,34 +810,45 @@ class EpisodeService:
                 else model
                 for model in models
             ]
-            if default_model not in {model.id for model in models}:
-                default_model = next(
-                    (model.id for model in models if model.provider == "aihubmix"), "fake"
-                )
 
-        if self._deepseek_configured():
+        if default_model not in {model.id for model in models}:
+            default_model = next(
+                (model.id for model in models if model.provider == "aihubmix"), "fake"
+            )
+
+        active = configured_deepseek_model()
+        if active and self._deepseek_configured():
+            relay = active.startswith("jdcloud/")
             models.append(
                 ModelOption(
-                    id=DEEPSEEK_MODEL,
-                    name="DeepSeek Flash · 官方按量计费",
+                    id=active,
+                    name=f"京东云 · {active.removeprefix('jdcloud/')}"
+                    if relay
+                    else "DeepSeek Flash · 官方按量计费",
                     provider="deepseek",
-                    notes="直连 DeepSeek 官方。手动开始后产生按量计费请求。",
+                    is_experimental=True,
+                    notes="通过京东云调用 DeepSeek，费用以京东云账单为准。"
+                    if relay
+                    else "直连 DeepSeek 官方。手动开始后产生按量计费请求。",
                 )
             )
-        if jdcloud_configured():
-            models.append(
+        if jdcloud_enabled():
+            models.extend(
                 ModelOption(
-                    id=JDCLOUD_MODEL,
-                    name="DeepSeek V4.1 Flash · 京东云 · 可能计费",
+                    id=route,
+                    name=f"{title} · 京东云",
                     provider="jdcloud",
-                    notes=f"京东云部署 {JDCLOUD_MODEL}。运行和评审可能计费，以京东云账单为准。",
+                    is_experimental=True,
+                    notes="单次运行和 GridWorld 可选。按京东云路由计费，实际费用以账单为准。",
                 )
+                for route, title in JDCLOUD_MODELS.items()
             )
-        return models, default_model
+        return models, default_model, incomplete
 
     def get_meta(self) -> MetaResponse:
         """Return available models, tasks, and system defaults."""
-        models, default_model = self._load_configured_models()
+        models, default_model, incomplete = self._load_configured_models()
+        issues: list[CatalogIssue] = ["local_models"] if incomplete else []
 
         task_specs = self._load_all_tasks()
         tasks: list[TaskOption] = [
@@ -820,6 +869,28 @@ class EpisodeService:
             )
             for t in task_specs
         ]
+        tasks.append(
+            TaskOption(
+                id=APPROVAL_TASK.name,
+                name=APPROVAL_TASK.name,
+                category=APPROVAL_TASK.category,
+                description=APPROVAL_TASK.description,
+                max_steps=6,
+                token_budget=16000,
+                suite="tool_lab_core",
+                supports_mcp=True,
+                allowed_model_ids=[
+                    "fake",
+                    *(
+                        model.id
+                        for model in models
+                        if model.provider == "deepseek"
+                        or (model.provider == "aihubmix" and model.id.endswith("-free"))
+                    ),
+                ],
+                execution_mode="interactive",
+            )
+        )
         tasks.extend(
             TaskOption(
                 id=task.name,
@@ -830,16 +901,21 @@ class EpisodeService:
                 token_budget=task.token_budget,
                 suite="gridworld",
                 split=str(task.evaluator_config.get("split", "development")),
+                supports_mcp=task.name == GRIDWORLD_TUTORIAL_TASK_NAME,
                 allowed_model_ids=sorted(
                     GRIDWORLD_ALLOWED_MODEL_IDS
-                    | {m.id for m in models if m.provider in ("deepseek", "jdcloud")}
+                    | {model.id for model in models if model.provider in ("deepseek", "jdcloud")}
                 ),
             )
             for task in self._load_gridworld_tasks()
         )
-        for suite, adapter in (("bfcl_adapted", self.bfcl), ("bfcl_java_adapted", self.bfcl_java)):
+        adapters: dict[Literal["bfcl_adapted", "bfcl_java_adapted"], BFCLAdapter] = {
+            "bfcl_adapted": self.bfcl,
+            "bfcl_java_adapted": self.bfcl_java,
+        }
+        for suite, adapter in adapters.items():
             try:
-                tasks.extend(
+                options = [
                     TaskOption(
                         id=t.name,
                         name=t.name,
@@ -851,9 +927,14 @@ class EpisodeService:
                         split=str(t.evaluator_config.get("split", "evaluation")),
                     )
                     for t in adapter.tasks()
+                ]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                logging.getLogger(__name__).warning(
+                    "Optional task catalog unavailable: %s (%s)", suite, type(exc).__name__
                 )
-            except (FileNotFoundError, ValueError):
-                pass
+                issues.append(suite)
+                continue
+            tasks.extend(options)
 
         return MetaResponse(
             models=models,
@@ -861,23 +942,34 @@ class EpisodeService:
             default_model=default_model,
             default_task="order-status-001",
             model_catalog_status=self._model_catalog_status,
+            catalog_issues=issues,
         )
 
+    def start_interactive(self, real_model: str | None, provider: str = "aihubmix") -> UUID:
+        if real_model is not None:
+            if provider == "aihubmix" and (
+                not real_model.endswith("-free") or real_model not in self._configured_model_ids()
+            ):
+                raise ValueError("请选择当前支持的审批运行模型。")
+            self._admit_real_model(provider, real_model)
+        return self.interactive.start(real_model)
+
     def _deepseek_configured(self) -> bool:
-        return bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
+        return configured_deepseek_model() is not None
 
     def _admit_real_model(self, provider: str, model: str) -> None:
         if provider == "jdcloud":
-            if model != JDCLOUD_MODEL or not jdcloud_configured():
-                raise ValueError("京东云 DeepSeek 未配置或型号不受支持")
+            if model not in JDCLOUD_MODELS or not jdcloud_enabled():
+                raise ValueError("请核对京东云配置及模型路由")
             return
         if provider == "deepseek":
-            if model != DEEPSEEK_MODEL or not self._deepseek_configured():
+            if model != configured_deepseek_model() or not self._deepseek_configured():
                 raise ValueError("DeepSeek Flash 未配置或型号不受支持")
             return
         if (
             provider != "aihubmix"
-            or model in (DEEPSEEK_MODEL, JDCLOUD_MODEL)
+            or model in DEEPSEEK_MODEL_IDS
+            or model in JDCLOUD_MODELS
             or not is_model_permitted(model, self._configured_model_ids())
         ):
             raise ValueError(f"Model '{model}' is not in the allowed free model whitelist")
@@ -1059,6 +1151,9 @@ class EpisodeService:
         self,
         req: CreateEpisodeRequest,
         on_event: Callable[[TraceEvent], None] | None,
+        *,
+        episode_id: UUID | None = None,
+        schedule: Callable[[ModelProvider], ModelProvider] | None = None,
     ) -> EpisodeArtifact:
         """Run one frozen Fake or explicitly approved real GridWorld Episode."""
         task = self._get_gridworld_task(req.task_id)
@@ -1081,16 +1176,18 @@ class EpisodeService:
             )
             provider = self._gridworld_real_provider(
                 gallery_v3=gallery_v3,
+                gallery_model=req.model if task.name == GRIDWORLD_GALLERY_TASK_NAME else None,
                 provider=req.provider,
-                gallery=task.name == GRIDWORLD_GALLERY_TASK_NAME,
             )
-        episode_id = uuid4()
-        if self._sqlite_store is None and req.provider == "fake":
+        if schedule:
+            provider = schedule(provider)
+        episode_id = episode_id or uuid4()
+        if isinstance(self._episode_store, CheckpointStore) and req.provider == "fake":
             self._save_fake_scenario(episode_id, scenario or "success")
         return await self._run_gridworld(
             task,
             agent,
-            self._gridworld_run_config(),
+            self._gridworld_run_config(mcp=req.tool_transport == "mcp"),
             provider,
             episode_id,
             scenario=scenario,
@@ -1103,7 +1200,7 @@ class EpisodeService:
         model: str,
         *,
         gallery_v3: bool,
-        provider: RealProviderName = "aihubmix",
+        provider: Literal["aihubmix", "deepseek", "jdcloud"] = "aihubmix",
     ) -> tuple[TaskSpec, AgentSpec]:
         task = self._gridworld_real_budget_task(task, gallery_v3=gallery_v3)
         GridWorldEnvironment._validate_task(task)
@@ -1117,6 +1214,8 @@ class EpisodeService:
             agent = agent.model_copy(
                 update={
                     "schema_version": "1.2",
+                    "version": "1.0.1",
+                    "prompt_version": GRIDWORLD_GALLERY_ACTION_PROMPT_VERSION,
                     "context_policy": ContextPolicy(mode="recent_tool_rounds", max_tool_rounds=2),
                 }
             )
@@ -1124,22 +1223,34 @@ class EpisodeService:
 
     @staticmethod
     def _gridworld_real_provider(
-        *, gallery_v3: bool, provider: str = "aihubmix", gallery: bool = False
+        *,
+        gallery_v3: bool,
+        gallery_model: str | None = None,
+        provider: str = "aihubmix",
     ) -> ModelProvider:
-        if provider in ("deepseek", "jdcloud"):
-            adapter = JDCloudModelProvider if provider == "jdcloud" else DeepSeekModelProvider
-            return adapter(
-                required_tool=True,
-                timeout=60.0 if gallery_v3 else 30.0,
-                compact_message_json=gallery,
+        timeout = 60.0 if gallery_v3 else 30.0
+        if provider == "jdcloud":
+            return JDCloudModelProvider(timeout=timeout, required_tool=True)
+        if provider == "deepseek":
+            return DeepSeekModelProvider(
+                required_tool=True, timeout=timeout, compact_message_json=gallery_model is not None
+            )
+        if gallery_model is not None:
+            return AIHubMixModelProvider(
+                timeout=timeout,
+                min_request_interval=13.0,
+                reasoning_split=True if gallery_model.startswith("coding-minimax-") else None,
+                compact_message_json=True,
             )
         if gallery_v3:
-            return AIHubMixModelProvider(timeout=60.0, min_request_interval=13.0)
+            return AIHubMixModelProvider(timeout=timeout, min_request_interval=13.0)
         return AIHubMixModelProvider(min_request_interval=13.0)
 
     @staticmethod
-    def _gridworld_run_config() -> RunConfig:
+    def _gridworld_run_config(*, mcp: bool = False) -> RunConfig:
         return RunConfig(
+            schema_version="1.2" if mcp else "1.1",
+            tool_transport="mcp" if mcp else None,
             seed=1,
             environment_version=GRIDWORLD_ENVIRONMENT_VERSION,
             runtime_version=runtime_version("handwritten"),
@@ -1156,27 +1267,31 @@ class EpisodeService:
         scenario: str | None = None,
         on_event: Callable[[TraceEvent], None] | None = None,
     ) -> EpisodeArtifact:
-        environment = GridWorldEnvironment()
-        return await run_checkpointed_episode(
-            agent,
-            task,
-            run_config,
-            create_runtime(agent, provider, environment._validator),
-            environment,
-            GridWorldKeyDoorEvaluator(),
-            self.artifacts_dir,
-            fake_scenario=scenario,
-            on_event=on_event,
-            episode_id=episode_id,
-            store=self._episode_store,
-        )
+        use_mcp = run_config.tool_transport == "mcp"
+        environment = MCPGridWorldEnvironment() if use_mcp else GridWorldEnvironment()
+        lock = self._mcp_locks / f"{episode_id}.lock"
+        with claim_episode(lock) if use_mcp else nullcontext():
+            return await run_checkpointed_episode(
+                agent,
+                task,
+                run_config,
+                create_runtime(agent, provider, environment._validator),
+                environment,
+                GridWorldKeyDoorEvaluator(),
+                self.artifacts_dir,
+                fake_scenario=scenario,
+                on_event=on_event,
+                episode_id=episode_id,
+                store=self._episode_store,
+            )
 
     def _batch_path(self, batch_id: UUID) -> Path:
         return self.artifacts_dir / "gridworld-batches" / f"{batch_id}.json"
 
     def _save_gridworld_batch(self, plan: BatchPlan) -> None:
+        manifest = plan.model_dump_json()
         with self._batch_manifest_lock:
-            write_text_atomically(self._batch_path(plan.batch_id), plan.model_dump_json())
+            write_text_atomically(self._batch_path(plan.batch_id), manifest)
 
     async def start_gridworld_batch(self) -> BatchView:
         """Freeze four episodes under the same settings before any inference."""
@@ -1264,7 +1379,7 @@ class EpisodeService:
                         task,
                         agent,
                         config,
-                        self._gridworld_real_provider(gallery_v3=True),
+                        self._gridworld_real_provider(gallery_v3=True, gallery_model=run.model),
                         run.episode_id,
                     )
                 except Exception:
@@ -1316,7 +1431,7 @@ class EpisodeService:
             **plan.model_dump(exclude={"runs", "configuration_key"}), running=running, runs=rows
         )
 
-    def gridworld_batches(self) -> BatchList:
+    def gridworld_batches(self, batch_id: UUID | None = None) -> BatchList:
         """Read saved batch outcomes without scheduling new work."""
         running_id = (
             self._gridworld_batch_id
@@ -1327,7 +1442,12 @@ class EpisodeService:
         skipped = 0
         # ponytail: scan local manifests; use a storage index if batch history outgrows a directory.
         plans = []
-        for path in (self.artifacts_dir / "gridworld-batches").glob("*.json"):
+        paths = (
+            (self._batch_path(batch_id),)
+            if batch_id is not None
+            else (self.artifacts_dir / "gridworld-batches").glob("*.json")
+        )
+        for path in paths:
             try:
                 with self._batch_manifest_lock:
                     manifest = path.read_text(encoding="utf-8")
@@ -1335,6 +1455,9 @@ class EpisodeService:
                 if path.stem != str(plan.batch_id):
                     raise ValueError("Batch ID mismatch")
                 plans.append(plan)
+            except FileNotFoundError:
+                if batch_id is None:
+                    skipped += 1
             except (OSError, ValueError):
                 skipped += 1
         plans.sort(key=lambda plan: plan.created_at, reverse=True)
@@ -1351,7 +1474,13 @@ class EpisodeService:
             raise ValueError("Episode file ID mismatch")
         if stored is not None and legacy is not None and stored != legacy:
             raise ValueError("Episode storage sources conflict")
-        if self._sqlite_store is not None and self._sqlite_store.status(episode_id) == "checkpoint":
+        # A verified finished row is immutable. Only a legacy fallback or a
+        # separately injected source can conflict with an SQLite checkpoint.
+        if (
+            self._sqlite_store is not None
+            and (legacy is not None or self._episode_store is not self._sqlite_store)
+            and self._sqlite_store.status(episode_id) == "checkpoint"
+        ):
             if legacy is not None:
                 raise ValueError("Episode storage sources conflict")
             return None
@@ -1363,16 +1492,37 @@ class EpisodeService:
         skipped = 0
         if self._sqlite_store is None:
             return GridWorldComparisonResponse(items=rows, skipped_count=skipped)
+        # Replace the previous page atomically. Never cache full traces or failed reads.
+        previous = self._comparison_rows
+        current: dict[UUID, tuple[str, GridWorldComparisonRow]] = {}
         for episode_id in self._sqlite_store.recent_completed_ids(
             GRIDWORLD_ENVIRONMENT_VERSION, limit=100
         ):
             try:
-                artifact = self.get_episode(episode_id)
-                if artifact is None:
+                if (self.artifacts_dir / f"{episode_id}.json").is_file():
+                    # Always reconcile legacy files, even when the SQLite row is unchanged.
+                    artifact = self.get_episode(episode_id)
+                    if artifact is None:
+                        raise ValueError("Saved run unavailable")
+                    rows.append(self._gridworld_comparison_row(artifact))
+                    continue
+                cached = previous.get(episode_id)
+                artifact, digest = self._sqlite_store.load_completed_version(
+                    episode_id, known_digest=cached[0] if cached else None
+                )
+                if digest is None:
                     raise ValueError("Saved run unavailable")
-                rows.append(self._gridworld_comparison_row(artifact))
+                if artifact is not None:
+                    row = self._gridworld_comparison_row(artifact)
+                else:
+                    assert cached is not None
+                    row = cached[1]
+                current[episode_id] = (digest, row)
+                rows.append(row.model_copy())
             except (OSError, ValueError):
                 skipped += 1
+        self._comparison_rows = current
+
         return GridWorldComparisonResponse(items=rows, skipped_count=skipped)
 
     @staticmethod
@@ -1437,11 +1587,9 @@ class EpisodeService:
             b.agent.model.model.casefold(),
         }:
             raise ValueError("请选择不同于两局参评模型的评审模型")
-        judge_provider: RealProviderName = "aihubmix"
-        if req.judge_model == DEEPSEEK_MODEL:
-            judge_provider = "deepseek"
-        elif req.judge_model == JDCLOUD_MODEL:
-            judge_provider = "jdcloud"
+        judge_provider: Literal["aihubmix", "deepseek"] = (
+            "deepseek" if req.judge_model in DEEPSEEK_MODEL_IDS else "aihubmix"
+        )
         provider, config = await self._live_judge(
             req.judge_model, timeout=60.0, provider=judge_provider
         )
@@ -1492,14 +1640,12 @@ class EpisodeService:
         model: str,
         *,
         timeout: float = 30.0,
-        provider: RealProviderName = "aihubmix",
+        provider: Literal["aihubmix", "deepseek"] = "aihubmix",
     ) -> tuple[ModelProvider, ModelConfig]:
         await asyncio.to_thread(self._admit_real_model, provider, model)
         return (
-            (JDCloudModelProvider if provider == "jdcloud" else DeepSeekModelProvider)(
-                timeout=timeout
-            )
-            if provider in ("deepseek", "jdcloud")
+            DeepSeekModelProvider(timeout=timeout)
+            if provider == "deepseek"
             else AIHubMixModelProvider(
                 timeout=timeout,
                 min_request_interval=13.0,
@@ -1660,23 +1806,64 @@ class EpisodeService:
             sorted(reviews, key=lambda item: (item.created_at, str(item.review_id)))
         ), unreadable
 
-    def resumable_episode_ids(self) -> list[UUID]:
-        """Show prior DB checkpoints and unchanged legacy file checkpoints."""
-        store = CheckpointStore(self.artifacts_dir / "checkpoints")
-        result = (
-            self._sqlite_store.checkpoint_ids(before_ns=self._started_ns)
-            if self._sqlite_store is not None
-            else []
+    def gridworld_mcp_execution(
+        self, episode_id: UUID
+    ) -> GridWorldExecutionView | GridWorldRealExecutionView | None:
+        """Read the published GridWorld MCP state without dispatching any action."""
+        artifact = self.get_episode(episode_id)
+        status: Literal["running", "interrupted", "completed"]
+        can_resume = False
+        if artifact is not None:
+            if artifact.run_config.tool_transport != "mcp":
+                return None
+            agent, events, status = artifact.agent, artifact.events, "completed"
+        else:
+            try:
+                checkpoint = self._episode_store.load_checkpoint(episode_id)
+            except FileNotFoundError:
+                # A finishing run may replace the safety point between the two reads.
+                if self._episode_store.load_completed(episode_id) is not None:
+                    return self.gridworld_mcp_execution(episode_id)
+                return None
+            if checkpoint.run_config.tool_transport != "mcp":
+                return None
+            agent, events = checkpoint.agent, checkpoint.events
+            active = episode_is_active(self._mcp_locks / f"{episode_id}.lock")
+            status = "running" if active else "interrupted"
+            can_resume = status == "interrupted" and self._checkpoint_supports_resume(checkpoint)
+        if agent.model.provider != "fake":
+            return GridWorldRealExecutionView(
+                status=status,
+                provider=agent.model.provider,
+                episode_id=episode_id,
+                events=events,
+                artifact=artifact,
+                model=agent.model.model,
+                can_resume=can_resume,
+            )
+        return GridWorldExecutionView(
+            status=status, episode_id=episode_id, events=events, artifact=artifact
         )
+
+    def resumable_episode_ids(self) -> list[UUID]:
+        """Offer idle MCP safe points, keeping the restart rule for other runs."""
+        store = CheckpointStore(self.artifacts_dir / "checkpoints")
+        result: list[UUID] = []
         if self._sqlite_store is not None:
-            resumable: list[UUID] = []
-            for episode_id in result:
-                checkpoint = self._sqlite_store.load_checkpoint(episode_id)
+            for episode_id, updated in self._sqlite_store.checkpoint_times().items():
+                lock = self._mcp_locks / f"{episode_id}.lock"
+                if updated >= self._started_ns and not lock.is_file():
+                    continue
+                try:
+                    checkpoint = self._sqlite_store.load_checkpoint(episode_id)
+                except FileNotFoundError:
+                    if self._sqlite_store.status(episode_id) == "finished":
+                        continue
+                    raise
                 if (self.artifacts_dir / f"{episode_id}.json").exists():
                     raise ValueError("Episode storage sources conflict")
-                if self._checkpoint_supports_resume(checkpoint):
-                    resumable.append(episode_id)
-            result = resumable
+                if self._available_for_resume(checkpoint, updated, lock):
+                    result.append(episode_id)
         for path in store.directory.glob("*.json"):
             try:
                 episode_id = UUID(path.stem)
@@ -1688,24 +1875,45 @@ class EpisodeService:
                     completed = read_completed_episode(episode_id, self.artifacts_dir)
                     if completed is not None:
                         continue
-                if not self._checkpoint_supports_resume(checkpoint):
-                    continue
-                if path.stat().st_mtime_ns < self._started_ns and episode_id not in self._resuming:
+                if self._available_for_resume(
+                    checkpoint,
+                    path.stat().st_mtime_ns,
+                    store.directory / ".locks" / f"{episode_id}.lock",
+                ):
                     result.append(episode_id)
             except (ValueError, OSError) as exc:
                 raise ValueError("Saved Episode records are invalid or unavailable") from exc
-        return sorted(result)
+        return sorted(set(result) - self._resuming.copy())
+
+    def _available_for_resume(
+        self, checkpoint: EpisodeCheckpoint, updated: int, lock: Path
+    ) -> bool:
+        if not self._checkpoint_supports_resume(checkpoint):
+            return False
+        if checkpoint.run_config.tool_transport == "mcp":
+            return not episode_is_active(lock)
+        return updated < self._started_ns
 
     @staticmethod
     def _checkpoint_supports_resume(checkpoint: EpisodeCheckpoint) -> bool:
-        """Real GridWorld runs are intentionally new-Episode-only in this release."""
-        return not (
-            checkpoint.run_config.environment_version == GRIDWORLD_ENVIRONMENT_VERSION
-            and checkpoint.agent.model.provider != "fake"
+        """Never resume a real model boundary whose previous request may be in flight."""
+        if (
+            checkpoint.run_config.environment_version != GRIDWORLD_ENVIRONMENT_VERSION
+            or checkpoint.agent.model.provider == "fake"
+        ):
+            return True
+        return checkpoint.run_config.tool_transport == "mcp" and checkpoint.session.next_node in (
+            "gridworld_mcp",
+            "end",
         )
 
     async def resume_episode(self, episode_id: UUID) -> EpisodeArtifact:
-        """Restore a prior API instance's unfinished ToolLab episode."""
+        """Continue an eligible saved run, or return an already completed MCP result."""
+        if episode_id in self._resuming:
+            raise ValueError("Episode is already running")
+        final = self._episode_store.load_completed(episode_id)
+        if final is not None and final.run_config.tool_transport == "mcp":
+            return final
         if episode_id not in self.resumable_episode_ids():
             raise ValueError("No resumable episode exists for this API instance")
         self._resuming.add(episode_id)
@@ -1717,11 +1925,49 @@ class EpisodeService:
     async def _resume_episode_once(self, episode_id: UUID) -> EpisodeArtifact:
         """Assemble the saved provider and continue one claimed Episode."""
         store: EpisodeStore = self._episode_store
+        locks = self._mcp_locks
         if self._sqlite_store is None or self._sqlite_store.status(episode_id) is None:
             store = CheckpointStore(self.artifacts_dir / "checkpoints")
+            locks = store.directory / ".locks"
         checkpoint = store.load_checkpoint(episode_id)
+        if checkpoint.run_config.tool_transport == "mcp":
+            # A listing is only a hint. Claim before constructing any provider or sending tools.
+            with claim_episode(locks / f"{episode_id}.lock"):
+                final = store.load_completed(episode_id)
+                if final is not None:
+                    return final
+                if store.load_checkpoint(episode_id) != checkpoint:
+                    raise ValueError("Episode checkpoint changed before resume")
+                return await self._resume_claimed(store, checkpoint)
+        return await self._resume_claimed(store, checkpoint)
+
+    async def _resume_claimed(
+        self,
+        store: EpisodeStore,
+        checkpoint: EpisodeCheckpoint,
+        *,
+        schedule: Callable[[ModelProvider], ModelProvider] | None = None,
+    ) -> EpisodeArtifact:
         if not self._checkpoint_supports_resume(checkpoint):
-            raise ValueError("Real GridWorld Episodes can only be started as new runs")
+            raise ValueError(
+                "No confirmed recovery boundary exists for this real GridWorld Episode"
+            )
+        gridworld_mcp = checkpoint.run_config.tool_transport == "mcp"
+        if gridworld_mcp:
+            tutorial = self._get_gridworld_task(GRIDWORLD_TUTORIAL_TASK_NAME)
+            if checkpoint.agent.model.provider != "fake":
+                expected_task, expected_agent = self._gridworld_real_configuration(
+                    tutorial,
+                    checkpoint.agent.model.model,
+                    gallery_v3=False,
+                    provider=checkpoint.agent.model.provider,
+                )
+            else:
+                expected_task, expected_agent = tutorial, self._gridworld_agent()
+            if checkpoint.agent != expected_agent or checkpoint.task != expected_task:
+                raise ValueError(
+                    "Saved GridWorld MCP configuration differs from the pinned tutorial"
+                )
         if checkpoint.agent.model.provider == "fake":
             scenario = checkpoint.fake_scenario or "success"
             if scenario not in ALLOWED_FAKE_SCENARIOS:
@@ -1733,6 +1979,8 @@ class EpisodeService:
                     initial_call_count=checkpoint.session.budget.model_call_count,
                     task_name=checkpoint.task.name,
                 )
+                if schedule:
+                    provider = schedule(provider)
             else:
                 provider = FakeModelProvider(
                     scenario=scenario,
@@ -1740,15 +1988,29 @@ class EpisodeService:
                 )
         else:
             model = checkpoint.agent.model
-            await asyncio.to_thread(self._admit_real_model, model.provider, model.model)
-            provider = self._real_provider(model.provider)
-        environment, validator, evaluator = self._saved_environment(
-            checkpoint.task,
-            checkpoint.run_config.environment_version,
-            checkpoint.agent.tool_set_version,
-        )
+            if not gridworld_mcp or checkpoint.session.next_node != "end":
+                await asyncio.to_thread(self._admit_real_model, model.provider, model.model)
+            if gridworld_mcp:
+                if model.provider == "aihubmix" and model.model not in GRIDWORLD_ALLOWED_MODEL_IDS:
+                    raise ValueError("Saved GridWorld model is no longer permitted")
+                if model.provider == "deepseek" and model.model not in DEEPSEEK_MODEL_IDS:
+                    raise ValueError("Saved GridWorld model is no longer permitted")
+                provider = self._gridworld_real_provider(gallery_v3=False, provider=model.provider)
+            else:
+                provider = self._real_provider(model.provider)
+        if gridworld_mcp:
+            mcp_environment = MCPGridWorldEnvironment()
+            environment: Environment = mcp_environment
+            validator: ToolValidator = mcp_environment._validator
+            evaluator: Evaluator = GridWorldKeyDoorEvaluator()
+        else:
+            environment, validator, evaluator = self._saved_environment(
+                checkpoint.task,
+                checkpoint.run_config.environment_version,
+                checkpoint.agent.tool_set_version,
+            )
         return await resume_checkpointed_episode(
-            episode_id,
+            checkpoint.episode_id,
             create_runtime(checkpoint.agent, provider, validator),
             environment,
             evaluator,
@@ -1851,6 +2113,8 @@ class EpisodeService:
             and source.agent.model.provider != "fake"
         ):
             raise ValueError("Real GridWorld Episodes do not support rerun")
+        if source.run_config.tool_transport == "mcp":
+            raise ValueError("Start a new GridWorld MCP run from the workbench")
         if source.evaluation.success:
             raise ValueError("Only failed Episodes may be rerun")
         model = source.agent.model

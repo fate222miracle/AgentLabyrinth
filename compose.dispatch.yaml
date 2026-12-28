@@ -1,0 +1,16 @@
+# Fourth overlay after worker, queue and postgres. Use a fresh Compose project.
+name: agentlabyrinth-dispatch-lab
+services:
+  api:
+    environment:
+      AGENTLABYRINTH_PG_DISPATCH: "1"
+    volumes:
+      - api-runs:/app/artifacts
+  gridworker:
+    environment:
+      AGENTLABYRINTH_PG_DISPATCH: "1"
+    volumes:
+      - worker-runs:/app/artifacts
+volumes:
+  api-runs:
+  worker-runs:

@@ -1,15 +1,27 @@
-"""Fixed, read-only ToolLab documents served and consumed over MCP HTTP."""
+"""ToolLab MCP service for documents and proposals for simulated writes."""
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
+from uuid import UUID
 
 from mcp import Client
 from mcp.server import MCPServer
-from pydantic import JsonValue
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+from pydantic import Field, JsonValue
 
 from packages.domain.models import Observation, TaskSpec
+from packages.environments.tool_lab.approval import (
+    MAX_NOTE_LENGTH,
+    TOOL,
+    UnknownApproval,
+    propose,
+    propose_episode,
+    review_episode,
+)
 from packages.environments.tool_lab.environment import (
     ReadDocumentArgs,
     SearchDocumentsArgs,
@@ -30,23 +42,41 @@ def _documents(task_name: str) -> list[dict[str, JsonValue]]:
             state = data.get("initial_state", {})
             documents = state.get("documents", [])
             return cast(list[dict[str, JsonValue]], documents)
-    raise ValueError("Unknown ToolLab task")
+    raise ToolError(
+        "Unknown ToolLab task. Use its exact catalog name, for example order-status-007."
+    )
 
 
 server = MCPServer("AgentLabyrinth ToolLab documents")
+_READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
 
-@server.tool()
+@server.resource(
+    "agentlabyrinth://toollab/return-policy-v1",
+    name="return-policy-v1",
+    title="模拟退货政策",
+    mime_type="text/plain",
+)
+def return_policy() -> str:
+    """Expose a fixed synthetic policy as an MCP resource."""
+    return "签收后 30 日内可申请退货。提交申请时需提供订单号。"
+
+
+@server.tool(annotations=_READ_ONLY)
 def search_documents(
-    task_name: str,
-    query: str,
-    top_k: int,
+    task_name: Annotated[str, Field(description="Exact catalog task name, e.g. order-status-007.")],
+    query: Annotated[str, Field(description="A literal title or content fragment.")],
+    top_k: Annotated[int, Field(ge=1, le=10, description="Maximum number of matches to return.")],
     search_protocol: Literal["literal-v1", "id-first-literal-v1"] = "literal-v1",
 ) -> dict[str, JsonValue]:
-    """Search a fixed task's documents and return IDs and titles."""
+    """Find document IDs when the source is unknown. Returns documents with ID and title.
+
+    Match literal text. id-first-literal-v1 also tries the exact ID first. For an empty list,
+    use a shorter phrase from the task. If the document ID is known, call read_document.
+    """
     args = SearchDocumentsArgs(query=query, top_k=top_k)
     if search_protocol not in ("literal-v1", "id-first-literal-v1"):
-        raise ValueError("Unsupported document search protocol")
+        raise ToolError("Use literal-v1 or id-first-literal-v1 for search_protocol.")
     return search_document_catalog(
         _documents(task_name),
         args.query,
@@ -55,14 +85,95 @@ def search_documents(
     )
 
 
-@server.tool()
-def read_document(task_name: str, document_id: str) -> dict[str, JsonValue]:
-    """Read one fixed task document; the client records evidence after success."""
+@server.tool(annotations=_READ_ONLY)
+def read_document(
+    task_name: Annotated[str, Field(description="Exact catalog task name, e.g. order-status-007.")],
+    document_id: Annotated[str, Field(description="Exact document ID, e.g. DOC-007.")],
+) -> dict[str, JsonValue]:
+    """Read a known document ID to get its text and evidence ID.
+
+    Returns document: null if the ID is absent. In that case, check the task or search for the ID.
+    Only an actual document receives a reading evidence record in the ToolLab client.
+    """
     args = ReadDocumentArgs(document_id=document_id)
     document = next(
         (doc for doc in _documents(task_name) if doc["document_id"] == args.document_id), None
     )
     return {"document": cast(JsonValue, document)}
+
+
+@server.tool(
+    name=TOOL,
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+    ),
+)
+def propose_order_note(
+    note: Annotated[
+        str,
+        Field(
+            strict=True,
+            min_length=1,
+            max_length=MAX_NOTE_LENGTH,
+            description="Single-line note for ORD-DEMO-001, e.g. Order details verified.",
+        ),
+    ],
+) -> dict[str, JsonValue]:
+    """Request human approval for a note on simulated order ORD-DEMO-001.
+
+    Returns approval_id, pending status and an expiry in 5 minutes. The proposal does not write
+    the note. Wait for the operator rather than resubmitting to obtain approval.
+    """
+    try:
+        return propose(note)
+    except ValueError:
+        raise ToolError("Use a single-line note of 1 to 200 characters.") from None
+    except (OSError, sqlite3.Error):
+        raise ToolError(
+            "Approval store unavailable. Check with the local operator before proposing again."
+        ) from None
+
+
+@server.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+    )
+)
+def propose_episode_order_note(
+    episode_id: UUID, call_id: str, approval_id: UUID, note: str
+) -> dict[str, JsonValue]:
+    """Host-only proposal for a frozen Episode action. Same binding returns the original receipt.
+
+    Never approves or writes the order note. IDs must come from the durable host checkpoint.
+    """
+    try:
+        return propose_episode(episode_id, call_id, approval_id, note)
+    except (ValueError, OSError, sqlite3.Error):
+        raise ToolError(
+            "Proposal unconfirmed. Reconcile the saved ID; do not create a new action."
+        ) from None
+
+
+@server.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+    )
+)
+def get_episode_order_note(
+    episode_id: UUID, call_id: str, approval_id: UUID, note: str
+) -> dict[str, JsonValue]:
+    """Reconcile one host-bound proposal. Returns proposal:null only when absent.
+
+    Records expiry on explicit continuation; never approves or rejects. Preserve the original ID.
+    """
+    try:
+        return {"proposal": review_episode(episode_id, call_id, approval_id, note)}
+    except UnknownApproval:
+        return {"proposal": None}
+    except (ValueError, OSError, sqlite3.Error):
+        raise ToolError(
+            "Approval unavailable or binding mismatch; preserve the checkpoint."
+        ) from None
 
 
 async def _call_remote(name: str, arguments: dict[str, Any], url: str) -> dict[str, JsonValue]:
