@@ -1,4 +1,4 @@
-import { changedStateFields, toolFeedbackFields, type TraceStepEvent } from './traceSteps.ts';
+import { changedStateFields, gridWorldActionResult, toolFeedbackFields, type TraceStepEvent } from './traceSteps.ts';
 
 export interface FlowFrame {
   step: number;
@@ -11,6 +11,7 @@ export interface FlowFrame {
   tool: string | null;
   transport: 'mcp' | 'local' | 'unknown';
   failed: boolean;
+  ruleRejected?: boolean;
   payload: Record<string, unknown>;
   batchIndex?: number;
   batchSize?: number;
@@ -51,7 +52,7 @@ export function flowFrames(events: TraceStepEvent[], environmentVersion: string)
     if (event.event_type === 'MODEL_RESPONDED') phase = 'respond';
     if (event.event_type === 'PLAN_UPDATED') { phase = 'update'; stateChanges = [['plan', event.payload.items]]; }
     if (event.event_type === 'TOOL_CALL_PROPOSED') phase = 'choose';
-    if (event.event_type === 'TOOL_STARTED' && call) phase = 'execute';
+    if (['TOOL_STARTED', 'GRIDWORLD_MCP_ATTEMPT'].includes(event.event_type) && call) phase = 'execute';
     if (['TOOL_SUCCEEDED', 'TOOL_FAILED'].includes(event.event_type) && call) phase = 'return';
     if (event.event_type === 'TOOL_CALL_VALIDATED' && (event.payload.error_code
       || event.payload.arguments_valid === false || event.payload.permitted === false)) phase = 'reject';
@@ -61,6 +62,7 @@ export function flowFrames(events: TraceStepEvent[], environmentVersion: string)
       arguments: call?.arguments ?? null,
       feedback: phase === 'return' ? toolFeedbackFields(event, call?.tool ?? '') : [],
       stateChanges, tool: call?.tool ?? null,
+      ...(phase === 'return' && gridWorldActionResult(event)?.accepted === false ? { ruleRejected: true } : {}),
       batchIndex: call?.batchIndex, batchSize: call?.batchSize,
       transport: call?.transport ?? 'unknown', failed: phase === 'reject'
         || event.event_type === 'TOOL_FAILED' || event.payload.success === false
@@ -116,8 +118,8 @@ export function flowPath(frames: FlowFrame[], eventIndex: number): FlowPathNode[
       calls.set(id, current);
       current.frame = frame; current.frameIndex = frameIndex;
     } else if (frame.phase === 'update' && current) {
-      // A snapshot adds detail to the call, without turning it into another invocation.
-      current.frameIndex = frameIndex;
+      // Keep a rejected action linked to its recorded feedback when a snapshot follows it.
+      if (!current.frame.ruleRejected) current.frameIndex = frameIndex;
     } else if (frame.phase === 'finish') current = append('finish', frame, frameIndex);
   }
   return nodes;

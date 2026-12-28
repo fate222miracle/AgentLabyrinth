@@ -5,11 +5,16 @@ import { publicStates } from './GridWorldMap';
 import { GridWorldPairReview } from './GridWorldPairReview';
 import { GridWorldBatches } from './GridWorldBatches';
 import { explainFailure } from './traceSteps';
+import { summarizeGridWorldOutcomes } from './gridworldOutcomes';
 import './gridworld-comparison.css';
 
 const number = new Intl.NumberFormat('zh-CN');
 const dateTime = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 const format = (value: number | null) => value === null ? '未知' : number.format(value);
+const outcomeLabels = [
+  ['success', '通关'], ['action', '模型动作问题'], ['service', '模型服务异常'],
+  ['limit', '达到运行上限'], ['other', '其他未通关'],
+] as const;
 const replayUrl = (id: string) => `/gridworld/${id}`;
 const taskLabel = (name: string) => name === 'key-door-002-v1' ? '回廊档案室' : '钥匙与门';
 const totals = (row: Row) => row.input_tokens === null || row.output_tokens === null
@@ -75,7 +80,7 @@ function Pair({ rows: [a, b], models }: { rows: [Row, Row]; models: ModelOption[
     })}</div>
     <div className="comparison-routes">{[a, b].map((row, i) => <article key={row.episode_id}>
       <h3>{i === 0 ? 'A' : 'B'} · {row.model_id}</h3>
-      <p>{row.success ? '通关' : explainFailure(row.detail) || row.termination}</p>
+      <p>{row.success ? '通关' : explainFailure(row.detail, 'gridworld-key-door-v1') || row.termination}</p>
       {artifacts && <Route artifact={artifacts[i]} side={i === 0 ? 'A' : 'B'} />}
       <a href={replayUrl(row.episode_id)}>查看 3D 回放 →</a>
     </article>)}</div>
@@ -107,17 +112,21 @@ export function GridWorldComparison({ models }: { models: ModelOption[] }) {
       .catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
   }, [revision]);
+  const sampleRows = batch ? batch.runs.flatMap(run => run.row ? [run.row] : []) : items ?? [];
   const groups = new Map<string, Row[]>();
-  for (const row of batch ? batch.runs.flatMap(run => run.row ? [run.row] : []) : items ?? []) {
+  for (const row of sampleRows) {
     const groupRows = groups.get(row.comparison_key) ?? [];
     if (!groupRows.some(item => item.model_id === row.model_id)) groupRows.push(row);
     groups.set(row.comparison_key, groupRows);
   }
-  const defaultGroup = [...groups].find(([, rows]) => rows[0].provider === 'aihubmix' && rows.length >= 2)?.[0]
-    ?? [...groups].find(([, rows]) => rows[0].provider === 'aihubmix')?.[0]
+  const defaultGroup = [...groups].find(([, rows]) => rows[0].provider !== 'fake' && rows.length >= 2)?.[0]
+    ?? [...groups].find(([, rows]) => rows[0].provider !== 'fake')?.[0]
     ?? groups.keys().next().value ?? '';
   const key = groups.has(group) ? group : defaultGroup;
   const rows = groups.get(key) ?? [];
+  const sample = summarizeGridWorldOutcomes(sampleRows, key);
+  const outcomeText = outcomeLabels.filter(([outcome]) => outcome === 'success' || sample.outcomes[outcome] > 0)
+    .map(([outcome, label]) => `${label} ${sample.outcomes[outcome]} 局`).join(' · ');
   const a = rows.find(row => row.episode_id === selected[0]);
   const b = rows.find(row => row.episode_id === selected[1]);
   const pair: [Row, Row] | null = a && b ? (a.episode_id < b.episode_id ? [a, b] : [b, a]) : null;
@@ -138,11 +147,15 @@ export function GridWorldComparison({ models }: { models: ModelOption[] }) {
             {!batch && <label className="comparison-group">运行配置
               <select className="form-select" value={key} onChange={event => { setGroup(event.target.value); setSelected([]); }}>
                 {[...groups].map(([id, [row, ...others]], i) => <option key={id} value={id}>
-                  {taskLabel(row.task_name)} · {row.provider === 'fake' ? 'Fake' : '真实模型'} · {row.context_rounds ? `最近 ${row.context_rounds} 轮` : '完整历史'} · {row.max_steps} 步 · {others.length + 1} 个模型 · 配置 {i + 1}
+                  {taskLabel(row.task_name)} · {row.provider === 'fake' ? 'Fake' : row.provider === 'jdcloud' ? '京东云' : row.provider === 'deepseek' ? 'DeepSeek' : 'AIHubMix'} · {row.context_rounds ? `最近 ${row.context_rounds} 轮` : '完整历史'} · {row.max_steps} 步 · {others.length + 1} 个模型 · 配置 {i + 1}
                 </option>)}
               </select>
             </label>}
             <p className="comparison-scope">Seed {rows[0].seed} · {format(rows[0].token_budget)} Token · {rows[0].max_execution_time_ms === null ? '时限未知' : `${rows[0].max_execution_time_ms / 1000} 秒`}</p>
+            <p className="comparison-scope" aria-label="当前配置样本分布">
+              {batch ? '本批' : '最近记录中'}同配置共 {sample.total} 局 · {outcomeText}
+              {' · Token 完整 '}{sample.completeTokens}/{sample.total}
+            </p>
             <p role="status">{rows.length < 2 ? '这组需要再保存一个不同模型的运行才能并排对比。' : `请选择两局。已选 ${Number(Boolean(a)) + Number(Boolean(b))} / 2。`}</p>
             <div className="comparison-table-wrap" role="region" aria-label="模型结果表" tabIndex={0}>
               <table className="comparison-table">
@@ -155,7 +168,7 @@ export function GridWorldComparison({ models }: { models: ModelOption[] }) {
                         setSelected(current => checked ? current.filter(id => id !== row.episode_id)
                           : [...current.filter(id => rows.some(item => item.episode_id === id)), row.episode_id].slice(0, 2));
                       }} /> {row.model_id}</label><time dateTime={row.started_at}>{dateTime.format(new Date(row.started_at))}</time></th>
-                    <td className={row.success ? 'record-success' : 'record-failed'}>{row.success ? '通关' : explainFailure(row.detail) || row.termination}</td>
+                    <td className={row.success ? 'record-success' : 'record-failed'}>{row.success ? '通关' : explainFailure(row.detail, 'gridworld-key-door-v1') || row.termination}</td>
                     <td>{format(row.actions)} / {format(row.illegal_actions)}</td>
                     <td>{row.input_tokens === null ? '未知' : `${format(row.input_tokens)} / ${format(row.output_tokens)}${row.usage_complete ? '' : '（部分报告）'}`}</td>
                     <td>{format(row.duration_ms / 1000)} 秒</td><td><a href={replayUrl(row.episode_id)} aria-label={`回放 ${row.model_id}`}>查看</a></td>

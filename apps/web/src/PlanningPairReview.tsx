@@ -105,7 +105,7 @@ function SavedPlanningDetails({ pair, labels }: { pair: PairComparison; labels: 
               ? '本次未声明计划，不能按实际使用规划解读。' : ''}</p>
           <p><span className={`badge ${artifact.evaluation.success ? 'badge-green' : 'badge-red'}`}>
             {artifact.evaluation.success ? '评测通过' : '评测未通过'}</span> · {artifact.episode.termination_reason}</p>
-          {artifact.episode.detail && <p className="chart-note">终止说明：{explainFailure(artifact.episode.detail)}</p>}
+          {artifact.episode.detail && <p className="chart-note">终止说明：{explainFailure(artifact.episode.detail, artifact.run_config.environment_version, artifact)}</p>}
           <dl className="memory-review-counts">
             <div><dt>模型请求</dt><dd>{artifact.episode.model_call_count}<small> 次</small></dd></div>
             <div><dt>工具调用</dt><dd>{artifact.episode.tool_call_count}<small> 次</small></dd></div>

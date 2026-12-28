@@ -1,10 +1,24 @@
-export type Workspace = 'tasks' | 'workbench' | 'gridworld' | 'gridworld-episode' | 'runs' | 'episode' | 'experiments' | 'experiment-new' | 'experiment';
+export type Workspace = 'tasks' | 'workbench' | 'gridworld' | 'gridworld-episode' | 'cooperative' | 'harbor' | 'runs' | 'episode' | 'experiments' | 'experiment-new' | 'experiment';
 export type WorkspaceArea = 'tasks' | 'workbench' | 'gridworld' | 'runs' | 'experiments';
 export type EpisodeSection = 'process' | 'results' | 'review';
 
+export const cooperativePath = '/gridworld/cooperative';
+export const harborPath = '/gridworld/harbor';
+const harborRoute = /^\/gridworld\/harbor\/?$/;
+const cooperativeRoute = /^\/(?:gridworld\/)?cooperative\/?$/;
+
 /** Read old query links and new page URLs without executing or restoring anything. */
 export function routeParams(url: URL): URLSearchParams {
+  if (harborRoute.test(url.pathname)) {
+    const run = url.searchParams.get('harbor_run');
+    return new URLSearchParams(run && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(run)
+      ? { harbor_run: run.toLowerCase() } : undefined);
+  }
   const params = new URLSearchParams(url.search);
+  if (cooperativeRoute.test(url.pathname)) {
+    const id = params.get('comparison_id');
+    return new URLSearchParams(id ? { comparison_id: id } : undefined);
+  }
   const gridworld = /^\/gridworld(?:\/([^/]+))?\/?$/.exec(url.pathname);
   if (gridworld) {
     if (gridworld[1] && !params.has('episode_id')) {
@@ -31,6 +45,8 @@ export function routeParams(url: URL): URLSearchParams {
 }
 
 export function workspaceFor(url: URL): Workspace {
+  if (harborRoute.test(url.pathname)) return 'harbor';
+  if (cooperativeRoute.test(url.pathname)) return 'cooperative';
   const params = routeParams(url);
   if (url.pathname === '/gridworld' || url.pathname.startsWith('/gridworld/')) {
     return params.get('episode_id') ? 'gridworld-episode' : 'gridworld';
@@ -45,7 +61,7 @@ export function workspaceFor(url: URL): Workspace {
 
 export function areaFor(workspace: Workspace): WorkspaceArea {
   if (workspace === 'episode') return 'runs';
-  if (workspace === 'gridworld-episode') return 'gridworld';
+  if (workspace === 'gridworld-episode' || workspace === 'cooperative' || workspace === 'harbor') return 'gridworld';
   if (workspace === 'experiment-new' || workspace === 'experiment') return 'experiments';
   return workspace;
 }
@@ -60,6 +76,16 @@ export function canonicalLocation(input: URL): URL {
   const url = new URL(input);
   const params = url.searchParams;
   const workspace = workspaceFor(url);
+  if (workspace === 'harbor') {
+    url.pathname = harborPath;
+    url.search = routeParams(input).toString();
+    return url;
+  }
+  if (workspace === 'cooperative') {
+    url.pathname = cooperativePath;
+    url.search = routeParams(input).toString();
+    return url;
+  }
   if (areaFor(workspace) === 'gridworld') {
     url.search = routeParams(url).toString();
     const id = url.searchParams.get('episode_id');

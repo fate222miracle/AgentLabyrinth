@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>第一班船 · 雾港共营</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f3e9;color:#203c44;font:16px/1.5 "Microsoft YaHei",system-ui,sans-serif}main{max-width:1260px;margin:auto;padding:28px clamp(12px,3vw,44px)}header,.heading,.controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid #b8c2b9;padding-bottom:12px;font-weight:700}.source{font-size:14px;color:#536760}.heading{margin:18px 0}h1{font:700 clamp(30px,4vw,52px)/1.2 Georgia,"SimSun",serif;letter-spacing:.06em;margin:0}p{margin:5px 0}.map{position:relative;background:#9dcfc9;border:1px solid #658782;border-radius:14px;overflow:hidden}canvas{width:100%;display:block}.bubble{position:absolute;transform:translate(-50%,-100%);background:#fffcf3;color:#283b42;border:2px solid #354f54;border-radius:12px;padding:7px 12px;max-width:36%;width:max-content;font-size:clamp(12px,1.45vw,17px);box-shadow:0 3px #27484926;pointer-events:none}.bubble:after{content:"";position:absolute;bottom:-7px;left:var(--tip,50%);height:10px;width:10px;background:#fffcf3;border:solid #354f54;border-width:0 2px 2px 0;transform:rotate(45deg)}button{min-height:44px;background:#fbfaf3;color:#23434b;border:1px solid #a5b6ad;border-radius:7px;padding:7px 14px;font:inherit;cursor:pointer}button[aria-pressed=true],#play{background:#235c5b;color:white}.controls{margin:14px 0;border-bottom:1px solid #bdc5b9;padding-bottom:14px}.tabs{display:flex;gap:5px;flex-wrap:wrap}button:focus-visible{outline:3px solid #a95523;outline-offset:2px}h2{font-size:19px;margin:0}#records{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:10px}.entry{text-align:left;align-self:start;background:#fffcf4}.entry strong,.entry span{display:block}.entry span{margin-top:4px;font-size:14px}.entry[aria-pressed=true]{background:#e0ece5;color:#203c44;border-color:#2d7169}#note{font-size:14px;color:#475e59}.maplabel{font-weight:bold}@media(max-width:680px){main{padding:14px 9px}#records{grid-template-columns:1fr}.heading{margin:12px 0}.bubble{max-width:55%;font-size:12px;padding:3px 7px}.tabs{gap:3px}.tabs button{font-size:14px;padding:5px 8px}.map{border-radius:7px}header{font-size:15px}}
+</style>
+<style>
+#worldBar{margin:0 0 8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}#worldBar[hidden],#world[hidden]{display:none}#world{position:absolute;inset:0}#world canvas{width:100%;height:100%;touch-action:none}.harbor-name{position:absolute;transform:translate(-50%,0);white-space:nowrap;font-size:clamp(10px,1.1vw,15px);font-weight:700;background:#fff8e9e6;border-radius:12px;padding:1px 7px;pointer-events:none}.world-status{font-size:14px;color:#475e59}
+.embedded main{max-width:none;padding:0}.embedded header>span:first-child,.embedded h1{display:none}.embedded header{justify-content:flex-end;padding:0 0 8px}.embedded .heading{margin:10px 0}
+</style>
+<main><header><span>AgentLabyrinth　/　GridWorld</span><span class="source" id="source"></span></header>
+<div class="heading"><div><h1>雾港共营 · 第一班船</h1><p>三家货栈，一座灯塔。今晚至少两人值守，明早的船才能靠港。</p></div><strong id="clock"></strong></div>
+<div id="worldBar" hidden><button id="toggleWorld"></button><button id="resetWorld">复位视角</button><span class="world-status" id="worldStatus" role="status"></span></div>
+<div class="map" id="map"><canvas width="1000" height="470" aria-label="雾港二维地图。各角色的动作与发言可在下方逐条阅读。"></canvas><div id="world" hidden></div><div class="bubble" id="bubble" hidden></div></div>
+<nav class="controls" aria-label="班次回放"><button id="play">播放回放</button><div class="tabs" id="tabs"></div></nav>
+<h2 id="title"></h2><p id="note"></p><div id="records"></div><ul id="notices" aria-label="本班结算"></ul></main>
+<script id="data" type="application/json"><!--REPLAY--></script>
+<script>
+"use strict";
+const raw=document.querySelector('#data').textContent.trim();
+const names=['尤诺','林德薇恩','艾尔妲'], goods=['粮食','药品','机件'];
+const example={source:'设计示例',model:'',shifts:[
+ [['交补给','今晚我想接私单，谁能守灯？'],['交补给','药品我来送。'],['交补给','机件送到，晚班我能去灯塔。']],
+ [['短驳','那我今晚去码头。'],['短驳','艾尔妲，我去守另一盏灯。'],['短驳','收到，灯塔见。']],
+ [['交私单',''],['值守',''],['值守','']]
+].map(row=>row.map(([move,say],i)=>({name:names[i],move,say,effect:move==='交补给'?'已收下'+goods[i]:move})))};
+const replay=raw.startsWith('<!--')?example:JSON.parse(raw);
+const full=Array.isArray(replay.frames), live=replay.live===true;
+let end=replay.shifts.length+1, following=true, liveSynced=false;
+function stageNames(){
+ return full?['开场',...replay.frames.map((_,i)=>(1+Math.floor(i/3))+'日·'+['早','午','晚'][i%3]),...(live?[]:['终账'])]:['开场','早班','午班','晚班','次日清晨']
+}
+let shifts=stageNames();
+function currentFrame(){return full&&stage>0?replay.frames[Math.min(stage,end-1)-1]:null}
+const $=s=>document.querySelector(s), canvas=$('canvas'), g=canvas.getContext('2d');
+const homes=[[180,341],[480,341],[765,341]], palette=['#305a9e','#63596f','#58445f'];
+const lowMotion=matchMedia('(prefers-reduced-motion: reduce)');
+let stage=0,speaker=0,playing=false,progress=1,start=0,frame=0,lastSpoke=0;
+let positions=homes.map(p=>p.slice()), from=positions, to=positions;
+let world=null,worldVisible=false;
+const rect=(x,y,w,h,color)=>{g.fillStyle=color;g.fillRect(x,y,w,h)};
+function poly(points,color){g.fillStyle=color;g.beginPath();points.forEach(([x,y],i)=>i?g.lineTo(x,y):g.moveTo(x,y));g.closePath();g.fill()}
+function oval(x,y,rx,ry,color){g.fillStyle=color;g.beginPath();g.ellipse(x,y,rx,ry,0,0,Math.PI*2);g.fill()}
+function label(text,x,y,color='#263f43',size=15){g.font='bold '+size+'px "Microsoft YaHei",sans-serif';g.fillStyle=color;g.textAlign='center';g.fillText(text,x,y)}
+function house(x,y,roof,tag){
+ rect(x+6,y+10,128,63,'#698983');rect(x,y,124,63,'#f1dfb8');rect(x+88,y,36,63,'#d5ba91');
+ poly([[x-9,y+2],[x+15,y-32],[x+107,y-32],[x+133,y+2]],roof);
+ for(let n=0;n<6;n++)rect(x+15+n*16,y-24,2,19,'#ffffff32');
+ rect(x+21,y+21,36,42,'#694e43');rect(x+26,y+23,25,35,'#856c55');rect(x+72,y+20,17,18,'#5a8787');
+ rect(x+79,y+20,2,18,'#eeddbe');rect(x+71,y+28,18,2,'#eeddbe');label(tag,x+62,y+84);
+}
+function boat(x,y){
+ poly([[x-76,y],[x+67,y],[x+52,y+17],[x-52,y+17]],'#694d40');rect(x-60,y-5,113,5,'#d3ab73');
+ rect(x-7,y-64,4,60,'#775948');poly([[x-11,y-62],[x-12,y-12],[x-52,y-12]],'#fff2cc');
+ poly([[x,y-52],[x+37,y-12],[x,y-12]],'#c86f50');rect(x-6,y-67,17,4,'#b4513c');
+}
+function mapScene(){
+ rect(0,0,1000,470,'#aacfc8');for(let i=0;i<85;i++){const x=(i*151)%993,y=(i*49)%202;rect(x,y,8+i%16,2,'#d4e7d7')}
+ poly([[0,212],[155,199],[258,185],[417,206],[670,173],[795,134],[1000,124],[1000,470],[0,470]],'#889e89');
+ poly([[0,219],[155,205],[260,192],[418,213],[671,180],[797,141],[1000,131],[1000,470],[0,470]],'#c5cfad');
+ rect(0,350,1000,46,'#e8d9b6');rect(167,202,38,158,'#e8d9b6');rect(464,189,38,170,'#e8d9b6');rect(755,164,37,192,'#e8d9b6');
+ for(let i=0;i<34;i++){const x=(i*87)%990,y=401+i*13%60;oval(x,y,5,2,'#a8ba94')}
+ for(let i=0;i<4;i++){const treeX=44+i*293;rect(treeX-3,269,6,23,'#7e6b52');oval(treeX,263,16,24,'#72977b');oval(treeX-6,259,10,15,'#87a585')}
+ house(107,228,'#b66d51','粮食货栈');house(415,228,'#5d8883','药品货栈');house(707,228,'#78809a','机件货栈');
+ rect(335,124,220,38,'#9b7658');for(let i=0;i<20;i++)rect(338+i*11,124,2,38,'#c69d73');
+ rect(467,153,32,59,'#b18b65');for(let i=0;i<6;i++)rect(467,156+i*10,32,2,'#d3b08a');
+ for(let i=0;i<4;i++)rect(341+i*67,119,6,10,'#755744');label('公共码头',418,151,'#fff7df');
+ poly([[807,135],[846,111],[947,116],[987,143],[962,162],[828,160]],'#92a28b');
+ poly([[861,124],[870,50],[897,50],[906,124]],'#f8e7c9');poly([[866,86],[900,86],[902,101],[864,101]],'#bd715c');
+ rect(868,44,31,12,'#566e70');rect(872,28,24,19,'#efe2af');rect(882,27,3,19,'#6f6860');
+ poly([[864,29],[884,12],[905,29]],'#955c49');label('灯塔',941,109);
+ const night=full?(stage===3||stage===6?stage:0):stage>=3?3:0;
+ const guards=night&&progress>=1?replay.shifts[night-1].filter(e=>e.move==='值守').length:0;
+ for(let i=0;i<2;i++){oval(923+i*23,131,9,9,'#435653');oval(923+i*23,131,6,6,i<guards?'#ffd467':'#8b9b90')}
+ const report=currentFrame();
+ const arrived=full?report?.route && stage>=4:stage===4&&guards>=2;boat(arrived?403:151,arrived?120:90);
+ if(report){report.cargo.forEach((item,i)=>{const x=488+i*22;rect(x,108,19,16,['#bc9251','#72a398','#738ba3'][i]);label(item[0],x+9,120,'#172e34',11)})}
+ if(stage>0&&stage<end&&stage%3===0)rect(0,0,1000,470,'#262c6029');
+}
+function actor(i,x,y){
+ const hair=i===0?'#263d72':i===1?'#d6cee7':'#e5d8e7';oval(x,y+2,18,5,'#49686845');
+ for(const d of [-1,1]){oval(x+d*7,y-3,5,5,'#443f47');oval(x+d*15,y-24,6,15,hair)}
+ poly([[x-12,y-25],[x+12,y-25],[x+16,y-4],[x-16,y-4]],palette[i]);oval(x,y-34,15,14,hair);
+ oval(x,y-31,12,10,'#ffe2cc');poly([[x-14,y-35],[x-8,y-45],[x+7,y-47],[x+14,y-38],[x+7,y-35],[x+1,y-39],[x-4,y-33],[x-6,y-37]],hair);
+ for(const d of [-1,1]){oval(x+d*5,y-31,2,2.4,d===-1&&i>0?'#aa771f':'#385876');
+ if(i)poly([[x+d*8,y-44],[x+d*13,y-(i===2?58:54)],[x+d*16,y-42]],'#3c3547')}
+ rect(x-5,y-20,10,3,i?'#e7dcd7':'#d7eaf3');label(names[i],x,y+23,'#253c40',14)
+}
+function destination(i,s){
+ if(!s)return homes[i];
+ if(s===end)return destination(i,s-1);
+ const move=replay.shifts[s-1][i].move;
+ if(move==='值守')return [835+i*50,174+(i%2)*20];
+ if(move==='交补给'||move==='交私单')return [369+i*72,188+(i%2)*15];
+ if(move==='短驳')return [235+i*230,390];return homes[i]
+}
+function draw(now){
+ progress=lowMotion.matches?1:Math.min(1,(now-start)/1250);
+ const t=progress*progress*(3-2*progress);
+ positions=to.map(([x,y],i)=>[from[i][0]+(x-from[i][0])*t,from[i][1]+(y-from[i][1])*t]);
+ mapScene();positions.forEach(([x,y],i)=>actor(i,x,y+(progress<1?Math.sin(progress*24)*2:0)));
+ placeBubble();if(progress<1)frame=requestAnimationFrame(draw)
+}
+function events(){return stage>=1&&stage<end?replay.shifts[stage-1]:[]}
+function placeBubble(){
+ const e=events()[speaker], b=$('#bubble');b.hidden=!e?.say;if(b.hidden)return;
+ b.textContent=e.name+' · '+e.say;
+ const [x,y]=positions[speaker],w=$('#map').clientWidth,h=$('#map').clientHeight;
+ const [u,v]=worldVisible?world.anchor(speaker):[x/1000,(y-58)/470];
+ const px=u*w, mid=Math.max(b.offsetWidth/2+4,Math.min(w-b.offsetWidth/2-4,px));
+ b.style.left=mid+'px';b.style.top=Math.max(b.offsetHeight+4,v*h)+'px';
+ b.style.setProperty('--tip',(px-mid+b.offsetWidth/2-5)+'px')
+}
+function choose(i){speaker=i;lastSpoke=performance.now();placeBubble();[...$('#records').children].forEach((el,n)=>el.setAttribute('aria-pressed',String(i===n)))}
+function stop(){
+ playing=false;
+ $('#play').textContent=live?(following?'暂停跟随':'回到实时'):(stage===end?'重新播放':'播放回放');
+}
+function show(s,animate=true){
+ cancelAnimationFrame(frame);stage=s;from=positions.map(p=>p.slice());to=names.map((_,i)=>destination(i,s));
+ world?.change(s,animate);
+ start=performance.now()-(animate?0:1500);const list=events(),guards=replay.shifts[2]?.filter(e=>e.move==='值守').length??0;
+ $('#clock').textContent=s===4?'第二天 · 清晨':'第一天 · '+shifts[s];
+ $('#title').textContent=s===0?'三家货栈准备开工':s===4?(guards>=2?'船已靠港':'船在港外等待'):'本班动作与公开发言';
+ $('#note').textContent=s===0?'从早班开始，跟着三人看她们如何分配今晚的两个值守岗位。':s===4?'昨晚有 '+guards+' 人到岗，通航需要至少 2 人。此处结束第一天的场景预演。':'三人各自决定后统一结算。点选角色查看头顶原话，同班发言可以同时送达。';
+ const report=currentFrame(), notices=$('#notices');notices.replaceChildren();
+ if(full){
+   $('#clock').textContent=shifts[s];
+   $('#title').textContent=s===end?'三天结算':s?'本班动作与公开发言':'三家货栈准备开工';
+   $('#note').textContent=s===0?(live?'等待第一班结算。':'三天九班。看两晚谁守灯、两艘船能否交货，以及最终谁获益。'):
+     s===end?'公共船交货 '+report.ships.filter(Boolean).length+' / 2 艘　·　团队净收益 '+replay.balances.reduce((a,b)=>a+b,0)+' 币':
+     '当天'+(report.route?'通航':'停航')+'　·　第 '+report.ship+' 艘已备 '+report.cargo.length+' / 3 类补给';
+   const notes=s===end?names.map((name,i)=>name+'　'+replay.balances[i]+' 币　｜　三晚私单面值 '+replay.orders.map(day=>day[i]).join(' / ')):
+      report?.notices??[];
+   for(const text of notes){const item=document.createElement('li');item.textContent=text;notices.append(item)}
+ }
+ $('#records').replaceChildren();list.forEach((e,i)=>{const b=document.createElement('button');b.className='entry';
+ const name=document.createElement('strong'),msg=document.createElement('span');name.textContent=e.name+' · '+e.effect;msg.textContent=e.say||'本班未发言';b.append(name,msg);b.onclick=()=>{stop();choose(i)};$('#records').append(b)});
+ [...$('#tabs').children].forEach((el,i)=>el.setAttribute('aria-pressed',String(i===s)));
+ choose(Math.max(0,list.findIndex(e=>e.say)));draw(performance.now());if(stage===end||!playing)stop()
+}
+function addStageTabs(){
+ for(let i=$('#tabs').children.length;i<shifts.length;i++){
+   const b=document.createElement('button');b.textContent=shifts[i];b.setAttribute('aria-pressed',String(stage===i));
+   b.onclick=()=>{if(live)following=false;stop();show(i,false)};$('#tabs').append(b)
+ }
+}
+addStageTabs();
+$('#source').textContent=replay.source+(replay.model?' · '+replay.model:'');
+$('#play').onclick=()=>{
+ if(live){following=!following;if(following)show(end-1,false);stop();return}
+ if(playing){stop();return}if(stage===0||stage===end)show(1);playing=true;lastSpoke=performance.now();$('#play').textContent='暂停回放'
+};
+setInterval(()=>{if(!playing||performance.now()-lastSpoke<3600)return;
+ const next=events().findIndex((e,i)=>i>speaker&&e.say);if(next>=0)choose(next);else show(stage+1)
+},150);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()});window.addEventListener('resize',placeBubble);
+show(!live&&full&&location.hash==='#final'?end:0,false)
+if(window.parent!==window){
+ document.body.classList.add('embedded');
+ window.addEventListener('message',event=>{
+   if(event.source!==window.parent||event.origin!==location.origin)return;
+   if(live&&event.data?.type==='harbor:confirmed-frames'){
+     const frames=event.data.frames, previous=replay.frames.length;
+     if(!Array.isArray(frames)||frames.length>9)return;
+     const animate=liveSynced&&frames.length===previous+1;
+     liveSynced=true;
+     if(frames.length<=previous)return;
+     replay.frames=frames;replay.shifts=frames.map(item=>item.events);end=frames.length+1;shifts=stageNames();
+     addStageTabs();
+     if(following)show(end-1,animate);
+     return;
+   }
+   if(event.data?.type!=='harbor:show-shift')return;
+   const stageToShow=event.data.stage;
+   if(!Number.isInteger(stageToShow)||stageToShow<1||stageToShow>=end)return;
+   stop();show(stageToShow,false);
+ });
+}
+if(replay.harbor3d){
+ const bar=$('#worldBar'),host=$('#world'),toggle=$('#toggleWorld'),reset=$('#resetWorld'),status=$('#worldStatus');
+ bar.hidden=false;toggle.disabled=true;reset.hidden=true;toggle.textContent='载入三维场景';
+ function switchView(v){
+   worldVisible=v;host.hidden=!v;world.setVisible(v);world.change(stage,false);reset.hidden=!v;
+   toggle.textContent=v?'切换二维地图':'查看三维港口';status.textContent=v?'拖动旋转 · 滚轮或双指缩放':'二维地图';placeBubble()
+ }
+ import('./harbor3d/viewer.js?v=3').then(m=>m.createWorld(host,replay,placeBubble)).then(result=>{
+   world=result;toggle.disabled=false;switchView(true);toggle.onclick=()=>switchView(!worldVisible);reset.onclick=()=>world.reset()
+ }).catch(()=>{host.hidden=true;toggle.hidden=true;status.textContent='三维资源载入失败，可继续观看二维回放。'})
+}
+</script></html>

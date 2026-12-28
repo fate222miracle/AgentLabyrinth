@@ -24,34 +24,58 @@ export function GridWorldBatches({ models, selected, onSelect }: {
   const [posting, setPosting] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const postingRef = useRef(false);
+  const justStarted = useRef<string | null>(null);
   const active = batches.some(batch => batch.running);
   const view = batches.find(batch => batch.batch_id === viewId) ?? batches[0];
 
   useEffect(() => {
     if (!open || posting) return;
-    const controller = new AbortController();
+    let controller: AbortController | undefined;
     let timer: number | undefined;
-    async function refresh() {
+    async function refresh(signal: AbortSignal, id?: string) {
       try {
-        const response = await fetch(endpoint, { signal: controller.signal });
-        const data = await readApi(response, gridWorldBatchListSchema);
-        if (controller.signal.aborted) return;
-        setBatches(data.items);
-        setSkipped(data.skipped_count);
+        const url = id ? endpoint + '?batch_id=' + encodeURIComponent(id) : endpoint;
+        const data = await readApi(await fetch(url, { signal }), gridWorldBatchListSchema);
+        if (signal.aborted) return;
+        if (id) {
+          const batch = data.items[0];
+          if (data.items.length !== 1 || batch?.batch_id !== id) throw new Error('批次记录不匹配');
+          setBatches(current => current.map(item => item.batch_id === id ? batch : item));
+          if (!batch.running) {
+            await refresh(signal);
+            return;
+          }
+        } else {
+          setBatches(data.items);
+          setSkipped(data.skipped_count);
+        }
         setLoaded(true);
         setReadFailed(false);
-        if (data.items.some(batch => batch.running)) timer = window.setTimeout(() => void refresh(), 2500);
+        const activeId = data.items.find(batch => batch.running)?.batch_id;
+        if (activeId) timer = window.setTimeout(() => void refresh(signal, activeId), 2500);
       } catch {
-        if (!controller.signal.aborted) {
-          setReadFailed(true);
-          setLoaded(true);
-        }
+        if (signal.aborted) return;
+        setReadFailed(true);
+        setLoaded(true);
       }
     }
-    void refresh();
-    return () => {
-      controller.abort();
+    function stop() {
+      controller?.abort();
       window.clearTimeout(timer);
+    }
+    function onVisibility() {
+      stop();
+      if (document.hidden) return;
+      controller = new AbortController();
+      const id = justStarted.current;
+      justStarted.current = null;
+      void refresh(controller.signal, id ?? undefined);
+    }
+    document.addEventListener('visibilitychange', onVisibility);
+    onVisibility();
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      stop();
     };
   }, [open, posting, revision]);
 
@@ -74,6 +98,7 @@ export function GridWorldBatches({ models, selected, onSelect }: {
       });
       const batch = await readApi(response, gridWorldBatchSchema);
       setBatches(current => [batch, ...current.filter(item => item.batch_id !== batch.batch_id)]);
+      justStarted.current = batch.batch_id;
       setViewId(batch.batch_id);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '批次启动未确认，请查看历史。');
@@ -112,7 +137,7 @@ export function GridWorldBatches({ models, selected, onSelect }: {
         <ul className="batch-runs">
           {view.runs.map(run => <li key={run.episode_id}>
             <strong>{run.model}</strong>
-            <span>{run.status === 'failed' && run.row ? explainFailure(run.row.detail) || run.row.termination : labels[run.status]}</span>
+            <span>{run.status === 'failed' && run.row ? explainFailure(run.row.detail, 'gridworld-key-door-v1') || run.row.termination : labels[run.status]}</span>
           </li>)}
         </ul>
         <div>

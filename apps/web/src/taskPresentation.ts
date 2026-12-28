@@ -17,6 +17,7 @@ export const bfclDescriptions: Record<string, string> = {
 };
 
 export const taskCategoryLabels: Record<string, string> = {
+  interactive_approval: '人工审批 · 模拟写入',
   tool_selection: '工具选择',
   parameter_generation: '参数生成',
   multi_step_planning: '多步规划',
@@ -33,6 +34,7 @@ export function taskDescription(task: TaskOption): string {
 }
 
 export const taskTitles: Record<string, string> = {
+  'order-note-approval-001': '核对订单并申请备注',
   'key-door-001-v1': '钥匙与门 · 局部探索',
   'key-door-002-v1': '回廊档案室',
   'return-evidence-chain-001': '退货审批 · 查齐依据',

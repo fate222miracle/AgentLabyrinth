@@ -44,7 +44,7 @@ export function TaskLibrary({ tasks, loading, unavailable, disabled, onSelect }:
       <dl className="task-preview-facts">
         <div><dt>任务来源</dt><dd>{preview.suite === 'tool_lab_core' ? 'ToolLab 自建仿真' : preview.suite === 'bfcl_adapted' ? 'BFCL Python 改编' : 'BFCL Java 改编'}</dd></div>
         <div><dt>执行上限</dt><dd>{preview.max_steps} 步</dd></div>
-        <div><dt>工具连接</dt><dd>{preview.supports_mcp ? '本地 / MCP HTTP' : '本地工具或函数调用'}</dd></div>
+        <div><dt>工具连接</dt><dd>{preview.execution_mode === 'interactive' ? 'MCP HTTP · 人工审批' : preview.supports_mcp ? '本地 / MCP HTTP' : '本地工具或函数调用'}</dd></div>
       </dl>
       <button className="btn-primary" disabled={disabled} onClick={() => onSelect(preview)}>配置此任务</button>
       <p className="metric-sub">只填写运行草稿，下一步确认模型后再启动。</p>

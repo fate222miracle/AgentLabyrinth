@@ -190,8 +190,10 @@ test('model comparison selects two matching records and opens saved routes using
     ],
   };
   let batchPosts = 0;
-  await page.route('**/api/v1/gridworld-batches', route => {
+  const reads: Array<string | null> = [];
+  await page.route('**/api/v1/gridworld-batches*', route => {
     if (route.request().method() === 'GET') {
+      reads.push(new URL(route.request().url()).searchParams.get('batch_id'));
       return route.fulfill({ json: { schema_version: '1.0', skipped_count: 0, items: batchPosts ? [finished] : [] } });
     }
     batchPosts++;
@@ -203,6 +205,7 @@ test('model comparison selects two matching records and opens saved routes using
   await page.getByText('同配置四模型批次', { exact: true }).press('Enter');
   await page.getByRole('button', { name: '启动四模型实测' }).click();
   await expect(page.getByText('模型不可用', { exact: true })).toBeVisible();
+  await expect.poll(() => reads).toEqual([null, batchId, null]);
   await page.getByRole('button', { name: '在下方对比本批结果' }).click();
   await expect(page.getByText(/当前查看 .* 批次的已保存结果/)).toBeVisible();
   await expect(page.getByRole('checkbox', { name: '选择 model-alpha' })).toBeVisible();
@@ -211,4 +214,57 @@ test('model comparison selects two matching records and opens saved routes using
   await page.getByText('同配置四模型批次', { exact: true }).click();
   await expect(page.getByText('未开始', { exact: true })).toBeVisible();
   expect(batchPosts).toBe(1);
+});
+
+test('batch polling follows only the active ID and ignores hidden or stale reads', async ({ page }) => {
+  const id = crypto.randomUUID();
+  const batch = {
+    schema_version: '1.0', batch_id: id, created_at: new Date().toISOString(),
+    task: 'key-door-002-v1', task_version: '1.0', seed: 1, max_steps: 24,
+    input_threshold: 160000, output_per_call: 2048, timeout_ms: 330000, context_rounds: 2,
+    running: true, runs: Array.from({ length: 4 }, (_, i) => ({
+      model: 'model-' + i, episode_id: crypto.randomUUID(), status: 'queued', row: null,
+    })),
+  };
+  const history = { ...batch, batch_id: crypto.randomUUID(), running: false };
+  const reads: Array<string | null> = [];
+  let release!: () => void;
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  let polls = 0;
+  await page.route('**/api/v1/gridworld-batches*', async route => {
+    expect(route.request().method()).toBe('GET');
+    const key = new URL(route.request().url()).searchParams.get('batch_id');
+    reads.push(key);
+    if (key && ++polls === 1) {
+      await stalled;
+      return route.fulfill({ status: 503 });
+    }
+    if (key && polls === 2) return route.fulfill({ status: 503 });
+    return route.fulfill({ json: {
+      schema_version: '1.0', skipped_count: 0, items: key ? [batch] : [batch, history],
+    } });
+  });
+  await page.goto('/experiments');
+  const panel = page.locator('.batch-panel');
+  const summary = panel.locator('summary');
+  await summary.click();
+  await expect.poll(() => reads).toEqual([null, id]);
+  const visible = (value: boolean) => page.evaluate(show => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: !show });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, value);
+  await visible(false);
+  await visible(true);
+  await expect.poll(() => reads).toEqual([null, id, null]);
+  release();
+  await expect(panel.getByRole('alert')).toBeVisible();
+  expect(reads).toEqual([null, id, null, id]);
+  await panel.getByRole('button', { name: '重新读取' }).click();
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await expect.poll(() => polls).toBe(3);
+  await expect(panel.locator('option')).toHaveCount(2);
+  await summary.click();
+  await expect(panel).not.toHaveAttribute('open');
+  await page.waitForTimeout(2700);
+  expect(reads).toEqual([null, id, null, id, null, id]);
 });

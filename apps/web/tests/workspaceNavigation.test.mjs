@@ -65,3 +65,27 @@ test('GridWorld has an independent workspace and read-only history URLs', () => 
   assert.equal(canonicalLocation(direct).pathname, direct.pathname);
   assert.equal(sectionFor(canonicalLocation(direct)), 'results');
 });
+
+test('cooperative links stay within GridWorld and retain only their own saved comparison', () => {
+  for (const path of ['/cooperative', '/cooperative/', '/gridworld/cooperative']) {
+    const old = new URL(path + '?comparison_id=' + episode + '&episode_id=stale', base);
+    const url = canonicalLocation(old);
+    assert.equal(url.pathname, '/gridworld/cooperative');
+    assert.equal(workspaceFor(url), 'cooperative');
+    assert.equal(areaFor(workspaceFor(url)), 'gridworld');
+    assert.equal(url.searchParams.get('comparison_id'), episode);
+    assert.equal(routeParams(url).get('episode_id'), null);
+  }
+});
+
+test('Fog Harbor remains a separate read-only view inside GridWorld', () => {
+  const direct = new URL('/gridworld/harbor/?episode_id=stale&comparison_id=stale', base);
+  assert.equal(workspaceFor(direct), 'harbor');
+  assert.equal(areaFor(workspaceFor(direct)), 'gridworld');
+  assert.equal(routeParams(direct).size, 0);
+  assert.equal(canonicalLocation(direct).href, new URL('/gridworld/harbor', base).href);
+  const saved = new URL('/gridworld/harbor/?harbor_run=' + episode + '&episode_id=stale', base);
+  assert.equal(canonicalLocation(saved).href, new URL('/gridworld/harbor?harbor_run=' + episode, base).href);
+  assert.equal(routeParams(saved).get('episode_id'), null);
+  assert.equal(workspaceFor(saved), 'harbor');
+});

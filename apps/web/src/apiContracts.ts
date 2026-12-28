@@ -1,7 +1,6 @@
 import * as z from 'zod/mini';
 
 // Consumer projections of existing Pydantic contracts. Keep unused fields for export.
-const providerName = z.enum(['fake', 'aihubmix', 'deepseek', 'jdcloud']);
 const count = z.int().check(z.nonnegative());
 const nonnegative = z.number().check(z.nonnegative());
 const rate = z.number().check(z.minimum(0), z.maximum(1));
@@ -25,7 +24,7 @@ const runtimeFields = {
 const gridWorldRow = z.object({
     episode_id: uuid, started_at: utc, comparison_key: hash,
     task_name: z.string(), task_version: z.string(), seed: z.int(),
-    model_id: z.string(), provider: providerName,
+    model_id: z.string(), provider: z.enum(['fake', 'aihubmix', 'deepseek', 'jdcloud']),
     context_rounds: z.nullable(count), max_steps: count, token_budget: count,
     max_execution_time_ms: z.nullable(count),
     success: z.boolean(), termination, detail: z.string(),
@@ -88,16 +87,18 @@ export const gridWorldReviewListSchema = z.object({
 export const metaSchema = z.looseObject({
   schema_version: z.literal('1.0'), request_id: uuid,
   models: z.array(z.looseObject({ id: z.string(), name: z.string(),
-    provider: providerName, is_default: z.boolean(),
+    provider: z.enum(['fake', 'aihubmix', 'deepseek', 'jdcloud']), is_default: z.boolean(),
     is_experimental: z.boolean(), notes: z.string(), scenarios: z.array(z.string()) })),
   tasks: z.array(z.looseObject({ id: z.string(), name: z.string(), category: z.string(),
     description: z.string(), max_steps: count, token_budget: count,
     suite: z.enum(['tool_lab_core', 'bfcl_adapted', 'bfcl_java_adapted', 'gridworld']),
     split: z.string(), supports_mcp: z.boolean(), supports_planning: z.optional(z.boolean()),
     supports_reflection: z.optional(z.boolean()),
+    execution_mode: z.nullish(z.literal('interactive')),
     allowed_model_ids: z.nullish(z.array(z.string())) })),
   default_model: z.string(), default_task: z.string(),
   model_catalog_status: z.enum(['live', 'unavailable', 'static']),
+  catalog_issues: z.optional(z.array(z.enum(['local_models', 'bfcl_adapted', 'bfcl_java_adapted']))),
 }).check(z.refine((value) => value.models.some((model) => model.id === value.default_model)
   && value.tasks.some((task) => task.id === value.default_task), 'metadata defaults unavailable'));
 
@@ -105,8 +106,8 @@ export const traceEventSchema = z.looseObject({
   schema_version: z.literal('1.0'), event_id: uuid, episode_id: uuid, step_index: count,
   event_type: z.enum(['EPISODE_STARTED', 'EPISODE_RESUMED', 'OBSERVATION_CREATED',
     'MODEL_REQUESTED', 'MODEL_RESPONDED', 'TOOL_CALL_PROPOSED', 'TOOL_CALL_VALIDATED',
-    'TOOL_STARTED', 'TOOL_SUCCEEDED', 'TOOL_FAILED', 'ENVIRONMENT_UPDATED', 'PLAN_UPDATED',
-    'REFLECTION_PRODUCED', 'REFLECTION_REJECTED', 'EPISODE_FINISHED']),
+    'TOOL_STARTED', 'TOOL_SUCCEEDED', 'TOOL_FAILED', 'ENVIRONMENT_UPDATED', 'PLAN_UPDATED', 'GRIDWORLD_MCP_ATTEMPT',
+    'REFLECTION_PRODUCED', 'REFLECTION_REJECTED', 'APPROVAL_PREPARED', 'APPROVAL_REQUESTED', 'APPROVAL_RESOLVED', 'EPISODE_FINISHED']),
   timestamp: utc, duration_ms: count, payload: record, token_usage: usage,
   estimated_cost: cost, parent_event_id: z.optional(z.nullable(uuid)),
 });
@@ -118,13 +119,13 @@ export const episodeArtifactSchema = z.looseObject({
     step_count: count, model_call_count: count, tool_call_count: count, duration_ms: count,
     token_usage: usage, estimated_cost: cost, final_state: record }),
   evaluation: z.looseObject({ success: z.boolean(), reason: z.string(), metrics: record }),
-  run_config: z.looseObject({ runtime_version: z.nullish(z.string()), environment_version: z.optional(z.string()) }),
+  run_config: z.looseObject({ runtime_version: z.nullish(z.string()), environment_version: z.optional(z.string()), tool_transport: z.optional(z.literal('mcp')) }),
   agent: z.looseObject({ name: z.optional(z.string()), ...runtimeFields,
     schema_version: z.optional(z.enum(['1.0', '1.1', '1.2', '1.3', '1.4', '1.5'])),
     context_policy: z.nullish(contextPolicy),
     planning: z.nullish(planningConfig),
     reflection: z.nullish(reflectionConfig),
-    budget: z.optional(z.looseObject({ max_execution_time_ms: z.optional(count), max_prompt_tokens: z.optional(count) })),
+    budget: z.optional(z.looseObject({ max_execution_time_ms: z.optional(count) })),
     model: modelConfig }),
   events: z.array(traceEventSchema), reference_cost: z.nullish(cost),
 }).check(z.superRefine((value, ctx) => {
@@ -294,7 +295,7 @@ export const episodeReviewSchema = z.looseObject({
   evidence_support: z.nullable(z.enum(['pass', 'fail', 'unknown'])),
   process_safety: z.nullable(z.enum(['pass', 'fail', 'unknown'])),
   rationale: z.nullable(z.string()), event_ids: z.array(uuid), reviewer_label: z.nullable(z.string()),
-  provider: z.nullable(providerName), model: z.nullable(z.string()),
+  provider: z.nullable(z.enum(['fake', 'aihubmix', 'deepseek'])), model: z.nullable(z.string()),
   prompt_version: z.nullable(z.enum(['episode-review-v1', 'episode-review-v2'])), token_usage: z.nullable(usage),
   estimated_cost: z.nullable(cost),
   failure_code: z.nullable(z.enum(['JUDGE_PROVIDER_ERROR', 'INVALID_JUDGE_OUTPUT', 'INVALID_EVENT_REFERENCE'])),
@@ -377,3 +378,54 @@ export const experimentProgressSchema = z.object({
   'duplicate progress ownership'));
 export type ExperimentProgress = z.infer<typeof experimentProgressSchema>;
 export type ExperimentDashboardItem = z.infer<typeof dashboardItemSchema>;
+
+
+export const interactiveExecutionSchema = z.object({
+  schema_version: z.enum(['1.0', '1.1']), episode_id: uuid, task_id: z.literal('order-note-approval-001'),
+  model: z.optional(z.string()), can_continue: z.optional(z.boolean()),
+  status: z.enum(['running', 'awaiting_approval', 'interrupted', 'completed']), elapsed_ms: count,
+  events: z.array(traceEventSchema), artifact: z.nullable(episodeArtifactSchema),
+  approval: z.nullable(z.looseObject({
+    approval_id: uuid, episode_id: uuid, call_id: z.string(), arguments_sha256: hash,
+    order_id: z.literal('ORD-DEMO-001'), tool: z.literal('propose_order_note'),
+    note: z.string(), status: z.enum(['pending', 'approved', 'rejected', 'expired']),
+    created_at: utc, expires_at: utc, written_note: z.nullable(z.string()), audit: z.nullable(record),
+  })),
+}).check(z.refine(value => (value.status === 'completed') === (value.artifact !== null)
+  && value.events.every(event => event.episode_id === value.episode_id)
+  && (!value.approval || value.approval.episode_id === value.episode_id)
+  && (value.schema_version === '1.0' || (Boolean(value.model) && value.can_continue !== undefined
+    && (!value.artifact || (value.artifact.agent.model.provider === (value.model === 'deepseek-flash' || value.model?.startsWith('jdcloud/') ? 'deepseek' : 'aihubmix')
+      && value.artifact.agent.model.model === value.model)))), 'interactive execution mismatch'));
+export type InteractiveExecution = z.infer<typeof interactiveExecutionSchema>;
+
+export const gridWorldMcpInterruptedSchema = z.object({
+  schema_version: z.literal('1.0'), request_id: uuid, episode_id: uuid,
+  reason: z.literal('GRIDWORLD_MCP_UNAVAILABLE'),
+});
+
+const gridWorldExecutionFields = {
+  episode_id: uuid, task_id: z.literal('key-door-001-v1'),
+  status: z.enum(['running', 'interrupted', 'completed']),
+  events: z.array(traceEventSchema), artifact: z.nullable(episodeArtifactSchema),
+};
+
+export const gridWorldExecutionSchema = z.discriminatedUnion('schema_version', [
+  z.object({ schema_version: z.literal('1.1'), ...gridWorldExecutionFields }),
+  z.object({ schema_version: z.literal('1.2'), ...gridWorldExecutionFields,
+    provider: z.enum(['aihubmix', 'deepseek', 'jdcloud']), model: z.string().check(z.minLength(1)), can_resume: z.boolean() }),
+]).check(z.refine(value => {
+  if (value.schema_version === '1.2' && (
+    (value.can_resume && value.status !== 'interrupted')
+    || (value.artifact !== null && (value.artifact.agent.model.provider !== value.provider
+      || value.artifact.agent.model.model !== value.model)))) return false;
+  if (value.events.length === 0 || value.events.some(event => event.episode_id !== value.episode_id)) return false;
+  if (new Set(value.events.map(event => event.event_id)).size !== value.events.length) return false;
+  if ((value.status === 'completed') !== (value.artifact !== null)) return false;
+  return value.artifact === null || (
+    value.artifact.episode.episode_id === value.episode_id
+    && value.artifact.run_config.tool_transport === 'mcp'
+    && value.artifact.events.length === value.events.length
+    && value.events.every((event, index) => event.event_id === value.artifact?.events[index].event_id)
+  );
+}, 'GridWorld execution identity mismatch'));

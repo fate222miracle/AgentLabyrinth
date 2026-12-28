@@ -109,3 +109,57 @@ for (const failure of ['catalog', 'http']) {
     expect(mutations).toEqual([]);
   });
 }
+
+test('a missing task source can recover from legacy metadata without resetting search or starting work', async ({ page, request }) => {
+  const legacy = await (await request.get('/api/v1/meta')).json();
+  delete legacy.catalog_issues;
+  const java = { ...legacy.tasks[0], suite: 'bfcl_java_adapted', id: 'bfcl-java-recovered', name: 'bfcl-java-recovered' };
+  const tasks = legacy.tasks.filter((t: { suite: string }) => t.suite !== java.suite);
+  let restored = false;
+  let reads = 0;
+  const writes: string[] = [];
+  page.on('request', r => { if (r.url().includes('/api/') && r.method() !== 'GET') writes.push(r.url()); });
+  await page.route('**/api/v1/meta', route => {
+    reads++;
+    return route.fulfill({ json: restored ? { ...legacy, tasks: [...tasks, java] }
+      : { ...legacy, tasks, catalog_issues: ['bfcl_java_adapted', 'local_models'] } });
+  });
+  await page.goto('/tasks');
+  const notice = page.locator('.alert-box[role="status"]');
+  await expect(notice).toContainText('BFCL Java 任务');
+  await expect(notice).not.toContainText('本机模型清单');
+  await expect(page.locator('.library-task').first()).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const search = page.getByLabel('查找任务', { exact: true });
+  await search.fill(java.name);
+  await expect(page.locator('.library-task')).toHaveCount(0);
+  const before = reads;
+  restored = true;
+  await notice.getByRole('button', { name: '重新读取目录' }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(search).toHaveValue(java.name);
+  await expect(page.locator('.library-task')).toContainText(java.name);
+  expect(reads).toBe(before + 1);
+  expect(writes).toEqual([]);
+});
+
+test('GridWorld shows only the affected model source and shares one retry with discovery failure', async ({ page, request }) => {
+  const original = await (await request.get('/api/v1/meta')).json();
+  let recovered = false;
+  await page.route('**/api/v1/meta', route => route.fulfill({ json: { ...original,
+    model_catalog_status: recovered ? 'static' : 'unavailable',
+    catalog_issues: recovered ? ['bfcl_adapted'] : ['bfcl_adapted', 'local_models'],
+  } }));
+  await page.goto('/gridworld');
+  const notice = page.locator('.alert-box[role="status"]');
+  await expect(notice).toContainText('本机模型清单');
+  await expect(notice).toContainText('AIHubMix');
+  await expect(notice).not.toContainText('BFCL');
+  recovered = true;
+  await notice.getByRole('button').click();
+  await expect(notice).toHaveCount(0);
+  await page.goto('/workbench');
+  await expect(notice).toContainText('BFCL Python 任务');
+  await expect(notice).not.toContainText('本机模型清单');
+});

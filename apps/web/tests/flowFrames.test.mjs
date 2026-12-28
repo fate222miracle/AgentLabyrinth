@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { documentEvidence, savedDocumentReads, flowFrames, flowPath, frameIndexAt } from '../src/flowFrames.ts';
 
+import { stepOutcome } from '../src/traceSteps.ts';
+
 const event = (event_type, payload, step_index = 1) => ({ event_type, payload, step_index });
 
 test('saved reading comparison distinguishes absent trace from zero and reuses successful read rules', () => {
@@ -220,4 +222,31 @@ test('source cursor and current feedback never borrow later execution, state or 
   assert.deepEqual(frames.at(-1).stateChanges, [['acquired_evidence',['document:doc-1']]]);
   assert.equal(frames[frameIndexAt(frames, 8)].eventIndex, 7);
   assert.equal(frameIndexAt(frames, 100), frames.length - 1);
+});
+
+test('a GridWorld rule rejection is shown when the response arrives and remains on the tool node', () => {
+  const world = { environment_version: 'gridworld-key-door-v1' };
+  const result = event('TOOL_SUCCEEDED', { call_id:'wall', observation:{
+    world, action_result:{ accepted:false, code:'movement_blocked', feedback:'Movement blocked.' },
+  } });
+  const events = [
+    event('TOOL_CALL_PROPOSED', {call_id:'wall', name:'move_left', arguments:{}}),
+    event('TOOL_STARTED', {call_id:'wall'}), result,
+    event('ENVIRONMENT_UPDATED', {state:world}),
+  ];
+  const frames = flowFrames(events, 'gridworld-key-door-v1');
+  assert.equal(flowPath(frames, 1)[0].frame.ruleRejected, undefined);
+  const node = flowPath(frames, 3)[0];
+  assert.equal(node.frame.ruleRejected, true);
+  assert.equal(node.frame.failed, false);
+  assert.equal(frames[node.frameIndex].eventIndex, 2);
+  assert.deepEqual(node.frame.feedback, [
+    ['accepted',false], ['code','movement_blocked'], ['feedback','Movement blocked.'],
+  ]);
+  assert.equal(stepOutcome(events), '动作被规则拒绝');
+  assert.equal(stepOutcome([event('TOOL_FAILED', {call_id:'wall'})]), '工具失败');
+  assert.equal(stepOutcome([event('TOOL_SUCCEEDED', {call_id:'old'})]), '工具成功');
+  assert.equal(stepOutcome([event('TOOL_SUCCEEDED', {
+    observation: {world, action_result:{accepted:true,code:'action_completed'}},
+  })]), '工具成功');
 });

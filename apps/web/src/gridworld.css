@@ -61,7 +61,7 @@
   max-height: 35rem;
   overflow: hidden;
   border-radius: var(--radius-sm);
-  background: #182b3a;
+  background: linear-gradient(180deg, #c7dfee 0%, #e7f0f5 100%);
 }
 
 .gridworld-stage[data-ready="false"] { display: none; }
