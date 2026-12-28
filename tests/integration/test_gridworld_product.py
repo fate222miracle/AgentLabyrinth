@@ -21,6 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mcp import Client
 from pydantic import JsonValue
+from sqlalchemy import event
 
 ROOT = Path(__file__).resolve().parents[2]
 if __name__ == "__main__":
@@ -973,6 +974,107 @@ def test_gridworld_manifest_reads_and_replacements_share_guard(
         service._save_gridworld_batch(plan)
         write.assert_called_once()
     assert not service._batch_manifest_lock.locked()
+
+
+def test_episode_read_is_one_query_without_legacy_and_still_detects_conflicts(
+    product_client: tuple[TestClient, EpisodeService],
+) -> None:
+    client, service = product_client
+    store = service._sqlite_store
+    assert store is not None
+    artifact = client.post("/api/v1/episodes", json=_episode_request("success")).json()["artifact"]
+    episode_id = UUID(artifact["episode"]["episode_id"])
+    queries = 0
+
+    def count_queries(*args: object) -> None:
+        nonlocal queries
+        queries += 1
+
+    event.listen(store.engine, "before_cursor_execute", count_queries)
+    try:
+        assert service.get_episode(episode_id) is not None
+        assert queries == 1
+        assert service.get_episode(uuid4()) is None
+        assert queries == 2
+    finally:
+        event.remove(store.engine, "before_cursor_execute", count_queries)
+
+    legacy = service.artifacts_dir / f"{episode_id}.json"
+    legacy.write_text(json.dumps(artifact), encoding="utf-8")
+    assert service.get_episode(episode_id) is not None
+    with (
+        patch.object(store, "load_completed", return_value=None),
+        patch.object(store, "status", return_value="checkpoint"),
+        pytest.raises(ValueError, match="storage sources conflict"),
+    ):
+        service.get_episode(episode_id)
+    artifact["episode"]["episode_id"] = str(uuid4())
+    legacy.write_text(json.dumps(artifact), encoding="utf-8")
+    with pytest.raises(ValueError, match="ID mismatch"):
+        service.get_episode(episode_id)
+
+
+def test_batch_without_sqlite_rejects_before_catalog_or_writes(
+    product_client: tuple[TestClient, EpisodeService],
+) -> None:
+    client, service = product_client
+    endpoint = "/api/v1/gridworld-batches"
+    with (
+        patch.object(service, "_sqlite_store", None),
+        patch.object(service, "_batch_available_models") as probe,
+        patch.object(service, "_save_gridworld_batch") as save,
+    ):
+        response = client.post(endpoint, json={"schema_version": "1.0"})
+        assert response.status_code == 400
+        assert "SQLite" in response.json()["message"]
+        probe.assert_not_called()
+        save.assert_not_called()
+
+
+def test_batch_v1_history_survives_lineup_change_and_skips_invalid_neighbors(
+    product_client: tuple[TestClient, EpisodeService],
+) -> None:
+    client, service = product_client
+    directory = service.artifacts_dir / "gridworld-batches"
+    directory.mkdir(exist_ok=True)
+    runs = [{"model": name, "episode_id": str(uuid4())} for name in REAL_GRIDWORLD_MODELS]
+
+    def write_plan(entries: list[dict[str, str]], version: str = "1.0") -> str:
+        batch_id = str(uuid4())
+        plan = {
+            "schema_version": version,
+            "batch_id": batch_id,
+            "created_at": "2026-11-11T10:00:00Z",
+            "task": GALLERY_TASK_NAME,
+            "task_version": "1.0",
+            "configuration_key": "a" * 64,
+            "seed": 1,
+            "max_steps": 24,
+            "input_threshold": 160000,
+            "output_per_call": 2048,
+            "timeout_ms": 330000,
+            "context_rounds": 2,
+            "runs": entries,
+        }
+        (directory / f"{batch_id}.json").write_text(json.dumps(plan), encoding="utf-8")
+        return batch_id
+
+    saved = write_plan(runs)
+    write_plan(runs[::-1])
+    write_plan([*runs[:3], {**runs[3], "episode_id": runs[0]["episode_id"]}])
+    write_plan(runs, "9.0")
+    (directory / "broken.json").write_text("{", encoding="utf-8")
+    before = {path: path.read_bytes() for path in directory.glob("*.json")}
+    with (
+        patch("apps.api.gridworld_batch.MODELS", ("future-model",)),
+        patch.object(service, "_batch_available_models") as probe,
+    ):
+        history = client.get("/api/v1/gridworld-batches").json()
+        probe.assert_not_called()
+    assert history["skipped_count"] == 4
+    assert [item["batch_id"] for item in history["items"]] == [saved]
+    assert [run["status"] for run in history["items"][0]["runs"]] == ["not_started"] * 4
+    assert {path: path.read_bytes() for path in directory.glob("*.json")} == before
 
 
 @pytest.mark.parametrize("unavailable", [False, True])

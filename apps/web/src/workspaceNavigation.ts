@@ -1,14 +1,17 @@
-export type Workspace = 'tasks' | 'workbench' | 'gridworld' | 'gridworld-episode' | 'cooperative' | 'harbor' | 'runs' | 'episode' | 'experiments' | 'experiment-new' | 'experiment';
+export type Workspace = 'tasks' | 'workbench' | 'gridworld' | 'gridworld-episode' | 'cooperative' | 'harbor' | 'windpost' | 'runs' | 'episode' | 'experiments' | 'experiment-new' | 'experiment';
 export type WorkspaceArea = 'tasks' | 'workbench' | 'gridworld' | 'runs' | 'experiments';
 export type EpisodeSection = 'process' | 'results' | 'review';
 
 export const cooperativePath = '/gridworld/cooperative';
 export const harborPath = '/gridworld/harbor';
+export const windpostPath = '/gridworld/windpost';
+const windpostRoute = /^\/gridworld\/windpost\/?$/;
 const harborRoute = /^\/gridworld\/harbor\/?$/;
 const cooperativeRoute = /^\/(?:gridworld\/)?cooperative\/?$/;
 
 /** Read old query links and new page URLs without executing or restoring anything. */
 export function routeParams(url: URL): URLSearchParams {
+  if (windpostRoute.test(url.pathname)) return new URLSearchParams();
   if (harborRoute.test(url.pathname)) {
     const run = url.searchParams.get('harbor_run');
     return new URLSearchParams(run && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(run)
@@ -45,6 +48,7 @@ export function routeParams(url: URL): URLSearchParams {
 }
 
 export function workspaceFor(url: URL): Workspace {
+  if (windpostRoute.test(url.pathname)) return 'windpost';
   if (harborRoute.test(url.pathname)) return 'harbor';
   if (cooperativeRoute.test(url.pathname)) return 'cooperative';
   const params = routeParams(url);
@@ -61,7 +65,7 @@ export function workspaceFor(url: URL): Workspace {
 
 export function areaFor(workspace: Workspace): WorkspaceArea {
   if (workspace === 'episode') return 'runs';
-  if (workspace === 'gridworld-episode' || workspace === 'cooperative' || workspace === 'harbor') return 'gridworld';
+  if (workspace === 'gridworld-episode' || workspace === 'cooperative' || workspace === 'harbor' || workspace === 'windpost') return 'gridworld';
   if (workspace === 'experiment-new' || workspace === 'experiment') return 'experiments';
   return workspace;
 }
@@ -76,8 +80,8 @@ export function canonicalLocation(input: URL): URL {
   const url = new URL(input);
   const params = url.searchParams;
   const workspace = workspaceFor(url);
-  if (workspace === 'harbor') {
-    url.pathname = harborPath;
+  if (workspace === 'harbor' || workspace === 'windpost') {
+    url.pathname = workspace === 'windpost' ? windpostPath : harborPath;
     url.search = routeParams(input).toString();
     return url;
   }

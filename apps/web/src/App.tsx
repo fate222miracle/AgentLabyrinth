@@ -3,7 +3,7 @@ import { ProductNavigation } from './ProductNavigation';
 import { InteractiveEpisode } from './InteractiveEpisode';
 import { TaskLibrary } from './TaskLibrary';
 import { RunRecords } from './RunRecords';
-import { areaFor, canonicalLocation, cooperativePath, harborPath, routeParams, sectionFor, workspaceFor, type WorkspaceArea, type EpisodeSection } from './workspaceNavigation';
+import { areaFor, canonicalLocation, cooperativePath, harborPath, windpostPath, routeParams, sectionFor, workspaceFor, type WorkspaceArea, type EpisodeSection } from './workspaceNavigation';
 import { taskDescription, taskTitle, taskCategoryLabels } from './taskPresentation';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { explainFailure, changedStateFields, groupTraceByStep, isUnrecoveredToolFailure, keyFields, toolFeedbackFields, stepOutcome, stepTitle } from './traceSteps';
@@ -297,7 +297,7 @@ export default function App() {
   const [artifact, setArtifact] = useState<EpisodeArtifact | null>(null);
   const [singleConfigOpen, setSingleConfigOpen] = useState(false);
   const [liveRun, setLiveRun] = useState<{
-    events: TraceEvent[]; episodeId: string | null; model: string; provider?: string;
+    events: TraceEvent[]; episodeId: string | null; model: string; provider?: string; faultProfile?: string;
     environmentVersion: string; status: 'running' | 'interrupted' | 'completed';
     tutorialRequest?: string; gridworldMcp?: boolean; canContinue?: boolean; resumeBlocked?: boolean;
   } | null>(null);
@@ -426,7 +426,7 @@ export default function App() {
     window.history[replace ? 'replaceState' : 'pushState']({}, '', url.toString());
   };
 
-  const navigateWorkspace = (area: WorkspaceArea | 'experiment-new' | 'cooperative' | 'harbor', harborRunId?: string) => {
+  const navigateWorkspace = (area: WorkspaceArea | 'experiment-new' | 'cooperative' | 'harbor' | 'windpost', harborRunId?: string) => {
     if (isLoading && loadingActivity === 'run' && !activeJobId) return;
     pageRequests.current.begin();
     if (loadingActivity === 'history') finishLoading();
@@ -434,9 +434,9 @@ export default function App() {
     setSingleConfigOpen(false);
     setReplayPlaying(false);
     const url = new URL(window.location.origin);
-    if (area === 'workbench' || area === 'gridworld' || area === 'cooperative' || area === 'harbor') {
-      url.pathname = area === 'harbor' ? harborPath
-        : area === 'cooperative' ? cooperativePath : area === 'gridworld' ? '/gridworld' : '/workbench';
+    if (area === 'workbench' || area === 'gridworld' || area === 'cooperative' || area === 'harbor' || area === 'windpost') {
+      url.pathname = { workbench: '/workbench', gridworld: '/gridworld', cooperative: cooperativePath,
+        harbor: harborPath, windpost: windpostPath }[area];
       if (area === 'workbench') url.searchParams.set('mode', 'single');
       if (area === 'harbor' && harborRunId) url.searchParams.set('harbor_run', harborRunId);
       setArtifact(null);
@@ -626,7 +626,7 @@ export default function App() {
     const readLocation = () => {
       const url = new URL(window.location.href);
       const current = workspaceFor(url);
-      if (current !== 'cooperative' && current !== 'harbor') return url;
+      if (current !== 'cooperative' && current !== 'harbor' && current !== 'windpost') return url;
       const canonical = canonicalLocation(url);
       if (canonical.href !== url.href) window.history.replaceState(window.history.state, '', canonical);
       return canonical;
@@ -789,6 +789,7 @@ export default function App() {
   // Load an existing episode by ID
   const loadEpisodeById = async (id: string, updateUrl = true, pendingPrefix?: readonly TraceEvent[]) => {
     if (!id || id.trim().length === 0) return;
+    const checking = pendingPrefix !== undefined;
     setActiveTab('single');
     setSingleConfigOpen(false);
     setActiveJobId(null);
@@ -797,7 +798,7 @@ export default function App() {
     beginLoading('正在读取历史 Episode。', 'history');
     setErrorMsg(null);
     setArtifact(null);
-    if (updateUrl) {
+    if (updateUrl && !checking) {
       const url = new URL(window.location.href);
       url.searchParams.set('episode_id', id.trim());
       url.searchParams.delete('mode');
@@ -852,7 +853,7 @@ export default function App() {
     } catch (err: unknown) {
       if (!pageRequests.current.isCurrent(requestId)) return;
       const message = err instanceof Error ? err.message : '加载失败';
-      setErrorMsg(message);
+      setErrorMsg(checking ? `运行 ${id} 的结果待核对。可稍后在运行记录中再查，未重新执行任务。 ${message}` : message);
     } finally {
       if (pageRequests.current.isCurrent(requestId)) finishLoading();
     }
@@ -1002,9 +1003,16 @@ export default function App() {
         throw new Error('当前配置未通过校验，请刷新页面后核对任务、模型和执行方式。');
       }
       await requireOk(res);
+      let receivedId = false;
       const data = await readEpisodeStream(res, (event) => {
         if (!pageRequests.current.isCurrent(requestId)) return;
+        if (!receivedId) {
+          // The first validated event supplies a lookup key, not proof of completion.
+          addRecentEpisodeId(event.episode_id);
+          receivedId = true;
+        }
         setLiveRun((current) => current ? { ...current, episodeId: event.episode_id,
+          faultProfile: payload.fault_profile,
           events: [...current.events, event] } : current);
         if (!streamRequestId && pendingEpisode() === '') {
           window.history.replaceState({ pendingEpisode: event.episode_id }, '');
@@ -1023,7 +1031,7 @@ export default function App() {
         model: newArtifact.agent.model.model, provider: newArtifact.agent.model.provider,
         environmentVersion: newArtifact.run_config.environment_version ?? current.environmentVersion,
         episodeId: newArtifact.episode.episode_id, status: 'completed' } : current);
-      addRecentEpisodeId(newArtifact.episode.episode_id);
+      if (!receivedId) addRecentEpisodeId(newArtifact.episode.episode_id);
 
       const url = new URL(window.location.href);
       url.searchParams.set('episode_id', newArtifact.episode.episode_id);
@@ -2060,10 +2068,10 @@ export default function App() {
           <div>
             <div className="page-eyebrow">Agent 评测工作台</div>
             <h1 id="page-title">
-              {workspace === 'harbor' ? '雾港共营 · 第一班船' : workspace === 'cooperative' ? 'GridWorld 协作任务' : isGridWorldWorkspace ? artifact ? 'GridWorld 运行详情' : 'GridWorld' : workspace === 'tasks' ? '选择下一项探索' : workspace === 'runs' ? '运行记录' : workspace === 'experiments' ? '实验中心' : activeTab === 'experiment' ? experiment ? '对照实验结果' : '比较策略差异' : artifact ? '运行详情' : liveRun ? 'Agent 正在执行' : '运行一个 Agent 任务'}
+              {workspace === 'windpost' ? '风邮岛 · 暮色归航' : workspace === 'harbor' ? '雾港共营 · 第一班船' : workspace === 'cooperative' ? 'GridWorld 协作任务' : isGridWorldWorkspace ? artifact ? 'GridWorld 运行详情' : 'GridWorld' : workspace === 'tasks' ? '选择下一项探索' : workspace === 'runs' ? '运行记录' : workspace === 'experiments' ? '实验中心' : activeTab === 'experiment' ? experiment ? '对照实验结果' : '比较策略差异' : artifact ? '运行详情' : liveRun ? 'Agent 正在执行' : '运行一个 Agent 任务'}
             </h1>
             <p>
-              {workspace === 'harbor' ? '回放三名经营者在港口的九班决策。' : workspace === 'cooperative' ? '用同一份冷链订单比较单 Agent 与双 Agent 的执行过程。' : isGridWorldWorkspace ? '在局部视野内探索地图，拾取钥匙，开启门并抵达目标。' : workspace === 'tasks' ? '浏览任务目标、交付要求与工具能力，再进入工作台配置。' : workspace === 'runs' ? '找到本机最近访问的任务，核查结果与执行依据。' : workspace === 'experiments' ? '从同一配置中选择两局，比较模型的迷宫路线、用量和耗时。' : activeTab === 'experiment'
+              {workspace === 'windpost' ? '自由探索九处岛屿风景。场景预览不调用模型。' : workspace === 'harbor' ? '回放三名经营者在港口的九班决策。' : workspace === 'cooperative' ? '用同一份冷链订单比较单 Agent 与双 Agent 的执行过程。' : isGridWorldWorkspace ? '在局部视野内探索地图，拾取钥匙，开启门并抵达目标。' : workspace === 'tasks' ? '浏览任务目标、交付要求与工具能力，再进入工作台配置。' : workspace === 'runs' ? '找到本机最近访问的任务，核查结果与执行依据。' : workspace === 'experiments' ? '从同一配置中选择两局，比较模型的迷宫路线、用量和耗时。' : activeTab === 'experiment'
                 ? '固定任务、模型、种子与预算，每次比较上下文、恢复策略或 Runtime 中的一项。'
                 : '运行一个任务，核查评测结论、环境状态与完整 Trace。'}
             </p>
@@ -2074,7 +2082,7 @@ export default function App() {
         </section>
 
         {areaFor(workspace) === 'gridworld' && <div className="episode-detail-navigation">
-          <nav aria-label="GridWorld 模式">
+          <nav aria-label="GridWorld 模式" className="gridworld-modes">
             <button type="button" className={isGridWorldWorkspace ? 'active' : ''} aria-pressed={isGridWorldWorkspace}
               disabled={isLoading && loadingActivity === 'run' && !activeJobId}
               onClick={() => { if (!isGridWorldWorkspace) navigateWorkspace('gridworld'); }}>单人迷宫</button>
@@ -2084,11 +2092,14 @@ export default function App() {
             {fogHarborAvailable && <button type="button" className={workspace === 'harbor' ? 'active' : ''}
               aria-pressed={workspace === 'harbor'} disabled={isLoading && loadingActivity === 'run' && !activeJobId}
               onClick={() => { if (workspace !== 'harbor') navigateWorkspace('harbor'); }}>雾港共营</button>}
+            <button type="button" className={workspace === 'windpost' ? 'active' : ''}
+              aria-pressed={workspace === 'windpost'} disabled={isLoading && loadingActivity === 'run' && !activeJobId}
+              onClick={() => { if (workspace !== 'windpost') navigateWorkspace('windpost'); }}>风邮岛</button>
           </nav>
         </div>}
 
         {/* Error Alert Box */}
-        {recoveryListError && (
+        {workspace !== 'windpost' && recoveryListError && (
           <p className="inline-note" role="status">待恢复记录读取失败，列表可能不完整。请刷新页面重新读取。</p>
         )}
         {errorMsg && (
@@ -2097,7 +2108,7 @@ export default function App() {
             <div>{errorMsg}</div>
           </div>
         )}
-        {(metadataError || upstreamUnavailable || missingSources.length > 0) && (
+        {workspace !== 'windpost' && (metadataError || upstreamUnavailable || missingSources.length > 0) && (
           <div className={metadataError || upstreamUnavailable ? 'alert-box alert-error' : 'alert-box model-catalog-caution'}
             role="status">
             <span className="alert-label">
@@ -2131,7 +2142,7 @@ export default function App() {
           hasSavedResult={Boolean(artifact || experiment || activeJobId)} onConfigure={configureClassroomScenario} />}
 
         <div hidden={workspace !== 'tasks'}><TaskLibrary tasks={meta?.tasks.filter(task => task.suite !== 'gridworld') ?? []} loading={metadataLoading || (!meta && !metadataError)} unavailable={Boolean(metadataError && !meta)}
-          disabled={isLoading || metadataLoading || !meta} onSelect={selectLibraryTask} /></div>
+          disabled={isLoading || metadataLoading || !meta} onSelect={selectLibraryTask} onReload={() => void loadMetadata()} /></div>
         <div hidden={workspace !== 'runs'}><RunRecords ids={recentEpisodeIds} summaries={episodeHistorySummaries}
           value={inputEpisodeId} busy={isLoading} onChange={setInputEpisodeId} onRead={loadEpisodeById} /></div>
             {workspace === 'runs' && resumableEpisodeIds.length > 0 && (
@@ -2154,11 +2165,13 @@ export default function App() {
           disabled={isLoading && loadingActivity === 'run' && !activeJobId}
           onOpen={id => navigateWorkspace('harbor', id)} />}
         {workspace === 'cooperative' && <CooperativeComparison deepseekModel={meta?.models.find(model => model.provider === 'deepseek')?.id} />}
+        {workspace === 'windpost' && <iframe className="windpost-viewer" title="风邮岛三维场景"
+          src="/windpost/index.html" allowFullScreen />}
         {workspace === 'harbor' && <FogHarborReplay
           key={harborId ?? 'new-harbor-run'} runId={harborId}
           onStart={id => navigateWorkspace('harbor', id)} onBack={() => navigateWorkspace('runs')} />}
         {workspace === 'experiments' && <section className="experiment-index" aria-label="实验中心">
-          <GridWorldComparison models={meta?.models.filter(m => m.provider !== 'jdcloud') ?? []} />
+          <GridWorldComparison meta={meta} refreshing={metadataLoading || Boolean(metadataError)} />
           {activeJobId && experimentOperations}
           <details className="comparison-strategies">
           <summary>策略实验</summary>
@@ -2662,7 +2675,7 @@ export default function App() {
                 {pendingId ? <>
                   <span>上次运行待核对{!liveRun && ` · ${pendingId}`}。查询只读取保存结果，不会重复运行。</span>
                   <button className="btn-secondary" type="button"
-                    onClick={() => void loadEpisodeById(pendingId, false, liveRun?.events ?? [])}>查询本次结果</button>
+                    onClick={() => void loadEpisodeById(pendingId, false, liveRun?.events ?? [])}>只读查询本次结果</button>
                 </> : <span>未收到运行 ID，无法自动查询。后台状态未知，重新运行可能产生额外费用。</span>}
               </div>
             )}
@@ -3177,7 +3190,9 @@ export default function App() {
                   </div>
                   {artifact ? (
                     <EpisodeSummary artifact={artifact}
-                      explanation={explainFailure(artifact.episode.detail || artifact.evaluation.reason, artifact.run_config.environment_version, artifact)} />
+                      explanation={artifact.episode.detail === 'submitted'
+                        ? artifact.evaluation.success ? '已提交，规则检查通过' : '已提交，规则检查未通过'
+                        : explainFailure(artifact.episode.detail || artifact.evaluation.reason, artifact.run_config.environment_version, artifact)} />
                   ) : (
                     <div className="empty-state compact-empty">
                       <div>运行完成后，评测指标与只读 Trace 会显示在这里。</div>
@@ -3222,9 +3237,11 @@ export default function App() {
                           读取保存进度
                         </button>}
                       </div>}
+                      {liveRun.status === 'interrupted' && !liveRun.episodeId && <p className="inline-note">尚未收到运行 ID，无法定位原记录。请先核对运行情况，重复启动可能再次计费。</p>}
                       {liveRun.environmentVersion === 'gridworld-key-door-v1' && <GridWorldMap key="live-gridworld" events={liveRun.events} animate />}
                       {liveRun.events.length > 0 && <McpFlowReplay saved={liveRun.status === 'completed' ? artifact : null} displayMode={liveRun.status === 'completed' ? 'completed' : 'live'} events={liveRun.events}
                         environmentVersion={liveRun.environmentVersion} model={liveRun.model} provider={liveRun.provider}
+                        strategy={artifact?.agent.runtime_strategy} faultProfile={artifact ? artifact.task.evaluator_config.fault_profile : liveRun.faultProfile}
                         finalState={artifact?.episode.final_state ?? {}} evaluation={artifact?.evaluation}
                         termination={artifact?.episode.termination_reason ?? (liveRun.status === 'running' ? '运行中' : '连接中断')}
                         detail={artifact?.episode.detail ?? ''} />}
@@ -3258,6 +3275,7 @@ export default function App() {
                       <div ref={replayMotionRef} className="replay-content" data-view={replayView}>
                       {replayView === 'flow' && <McpFlowReplay saved={artifact} key={artifact.episode.episode_id}
                         events={artifact.events} environmentVersion={artifact.run_config.environment_version ?? ''}
+                        strategy={artifact.agent.runtime_strategy} faultProfile={artifact.task.evaluator_config.fault_profile}
                         model={artifact.agent.model.model} provider={artifact.agent.model.provider} finalState={artifact.episode.final_state}
                         evaluation={artifact.evaluation}
                         termination={artifact.episode.termination_reason} detail={artifact.episode.detail}

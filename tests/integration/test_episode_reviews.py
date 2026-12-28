@@ -29,6 +29,7 @@ from packages.domain.models import (
     ModelResponse,
     TokenUsage,
 )
+from packages.providers import aihubmix
 from packages.providers.aihubmix import AIHubMixModelProvider
 from packages.providers.fake import FakeModelProvider
 
@@ -277,6 +278,8 @@ def test_judge_transport_budget_and_truncation_accounting(
     payload = real_judge_payload(str(episode.episode.episode_id))
     payload["judge_model"] = model
     with (
+        # Independent one-request fixtures must not inherit another case's launch time.
+        patch.object(aihubmix, "_request_pacer", aihubmix._RequestPacer()),
         patch.object(AIHubMixModelProvider, "_resolve_key", return_value="offline-test-key"),
         patch.object(AIHubMixModelProvider, "_send_http_request", return_value=upstream) as send,
     ):

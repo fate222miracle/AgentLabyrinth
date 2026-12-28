@@ -13,8 +13,6 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
-from mcp import Client
-
 from apps.api.schemas import CreateEpisodeRequest, CreateExperimentRequest, MetaResponse
 from apps.api.service import EpisodeService
 from packages.application.checkpoint import CheckpointStore
@@ -31,6 +29,7 @@ from packages.domain.models import (
     TerminationReason,
     ToolSchema,
 )
+from packages.environments.tool_lab.mcp import local_mcp_client
 from packages.providers.fake import FakeModelProvider
 from packages.runtime.session import SessionState
 
@@ -287,7 +286,7 @@ async def ready() -> None:
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         try:
-            async with Client("http://127.0.0.1:8765/mcp", read_timeout_seconds=1) as client:
+            async with local_mcp_client(read_timeout=1) as client:
                 tools = await client.list_tools()
                 if {tool.name for tool in tools.tools} == {"search_documents", "read_document"}:
                     return

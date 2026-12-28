@@ -21,7 +21,7 @@ export function RunRecords({ ids, summaries, value, busy, onChange, onRead }: {
       const item = summaries[id];
       const ready = item?.status === 'ready';
       const status = ready ? item.success === undefined ? '结果未记录' : item.success ? '评测通过' : '评测未通过'
-        : item?.status === 'error' ? '摘要暂不可用' : '读取摘要中';
+        : item?.status === 'error' ? '摘要暂不可用 · 待核对' : '读取摘要中';
       const parsed = item?.timestamp ? new Date(item.timestamp) : null;
       const time = parsed && !Number.isNaN(parsed.getTime()) ? parsed.toLocaleString() : '时间未记录';
       return <button className="record-row" key={id} disabled={busy} onClick={() => onRead(id)}>

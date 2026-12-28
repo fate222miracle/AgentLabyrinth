@@ -56,6 +56,7 @@ test('model comparison selects two matching records and opens saved routes using
     const json = await response.json();
     const model = { provider: 'aihubmix', is_default: false, is_experimental: false, notes: '', scenarios: [] };
     json.models.push({ ...model, id: 'model-alpha', name: 'Alpha' }, { ...model, id: judge, name: '独立评审模型' });
+    json.models.push({ ...model, id: 'coding-minimax-m2.7-free', name: 'MiniMax M2.7' });
     await route.fulfill({ json });
   });
   const pairIds = [ids[0], ids[1]].sort();

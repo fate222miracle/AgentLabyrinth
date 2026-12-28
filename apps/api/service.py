@@ -1469,21 +1469,22 @@ class EpisodeService:
         """Read the authoritative DB result or one unchanged legacy JSON artifact."""
         stored = self._episode_store.load_completed(episode_id)
         target_file = self.artifacts_dir / f"{episode_id}.json"
-        legacy = read_artifact(target_file) if target_file.is_file() else None
-        if legacy is not None and legacy.episode.episode_id != episode_id:
+        # A separately injected source may conflict with an SQLite checkpoint.
+        if not target_file.is_file():
+            if (
+                self._sqlite_store is not None
+                and self._episode_store is not self._sqlite_store
+                and self._sqlite_store.status(episode_id) == "checkpoint"
+            ):
+                return None
+            return stored
+        legacy = read_artifact(target_file)
+        if legacy.episode.episode_id != episode_id:
             raise ValueError("Episode file ID mismatch")
-        if stored is not None and legacy is not None and stored != legacy:
+        if stored is not None and stored != legacy:
             raise ValueError("Episode storage sources conflict")
-        # A verified finished row is immutable. Only a legacy fallback or a
-        # separately injected source can conflict with an SQLite checkpoint.
-        if (
-            self._sqlite_store is not None
-            and (legacy is not None or self._episode_store is not self._sqlite_store)
-            and self._sqlite_store.status(episode_id) == "checkpoint"
-        ):
-            if legacy is not None:
-                raise ValueError("Episode storage sources conflict")
-            return None
+        if self._sqlite_store is not None and self._sqlite_store.status(episode_id) == "checkpoint":
+            raise ValueError("Episode storage sources conflict")
         return stored or legacy
 
     def gridworld_comparison(self) -> GridWorldComparisonResponse:

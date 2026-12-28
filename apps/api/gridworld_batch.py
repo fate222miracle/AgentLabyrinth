@@ -8,12 +8,14 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from apps.api.schemas import GridWorldComparisonRow
 
-MODELS = (
+# Frozen manifest order. A future launch lineup must not change v1 reads.
+V1_MODELS = (
     "coding-minimax-m2.7-free",
     "coding-minimax-m3-free",
     "coding-glm-5.3-free",
     "coding-glm-5.3-flash-free",
 )
+MODELS = V1_MODELS
 
 
 class BatchRequest(BaseModel):
@@ -46,9 +48,9 @@ class BatchPlan(BaseModel):
 
     @model_validator(mode="after")
     def validate_sources(self) -> Self:
-        if tuple(run.model for run in self.runs) != MODELS:
+        if tuple(run.model for run in self.runs) != V1_MODELS:
             raise ValueError("Batch must preserve the four-model lineup")
-        if len({run.episode_id for run in self.runs}) != len(MODELS):
+        if len({run.episode_id for run in self.runs}) != len(V1_MODELS):
             raise ValueError("Batch episode IDs must be distinct")
         if self.created_at.utcoffset() is None:
             raise ValueError("Batch timestamp must have a timezone")

@@ -510,20 +510,27 @@ def test_upstream_code_classification(status: int, code: str, expected: str) -> 
 
 
 def test_request_pacing_reserves_start_times() -> None:
-    """Local requests reserve separate slots, without retrying upstream failures."""
+    """Failures consume one start, shared across instances and separate event loops."""
     from packages.providers import aihubmix
 
-    provider = AIHubMixModelProvider(min_request_interval=13)
+    now = 100.0
+
+    async def advance(delay: float) -> None:
+        nonlocal now
+        now += delay
+
     with (
-        patch.object(aihubmix, "_next_request_at", 0),
-        patch("packages.providers.aihubmix.time.monotonic", return_value=100),
-        patch("packages.providers.aihubmix.time.sleep") as sleep,
-        patch("urllib.request.urlopen", side_effect=urllib.error.URLError("private")),
+        patch.object(aihubmix, "_request_pacer", aihubmix._RequestPacer()),
+        patch.object(aihubmix, "monotonic", side_effect=lambda: now),
+        patch("asyncio.sleep", side_effect=advance) as sleep,
+        patch("urllib.request.urlopen", side_effect=urllib.error.URLError("private")) as send,
     ):
         for _ in range(2):
-            with pytest.raises(ModelProviderError):
-                provider._send_http_request({}, "test-key")
-        assert [call.args[0] for call in sleep.call_args_list] == [0, 13]
+            provider = AIHubMixModelProvider(api_key="test-key", min_request_interval=13)
+            with pytest.raises(ModelProviderError, match="NETWORK_CONNECTION_FAILED"):
+                asyncio.run(provider.generate([], [], ModelConfig(provider="aihubmix", model="m")))
+        sleep.assert_awaited_once_with(13)
+        assert send.call_count == 2
 
 
 def test_compact_message_json_preserves_model_visible_values() -> None:

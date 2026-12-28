@@ -3,6 +3,14 @@ import test from 'node:test';
 import { areaFor, canonicalLocation, routeParams, sectionFor, workspaceFor } from '../src/workspaceNavigation.ts';
 
 const base = 'http://127.0.0.1:5173';
+
+test('Windpost is a standalone GridWorld scene and ignores stale run links', () => {
+  const url = new URL('/gridworld/windpost/?episode_id=stale&harbor_run=stale&experiment_job_id=stale', base);
+  assert.equal(workspaceFor(url), 'windpost');
+  assert.equal(areaFor(workspaceFor(url)), 'gridworld');
+  assert.equal(routeParams(url).size, 0);
+  assert.equal(canonicalLocation(url).href, base + '/gridworld/windpost');
+});
 const episode = '10000000-0000-4000-8000-000000000001';
 const experiment = '10000000-0000-4000-8000-000000000002';
 
