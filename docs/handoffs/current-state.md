@@ -2,6 +2,16 @@
 
 更新日期 2026-12-29。需求唯一来源为 `docs/product/requirements.md` **V0.6**。
 
+## 2026-12-29 第 9 阶段 · 继续保留原响应路径
+
+分支 `codex/stage9-home-verification`，基于 `fecbdf6`。[分段数据与逐轮结果](../learning/system-optimization-log.md)和[进度表](../tasks/async-execution-roadmap.md)已更新。原生 ASGI 转发候选在 Windows 同进程混合负载下改善历史 P95，但独立容器的三组复验仍为 **0/5**。队列组历史 P95 中位数 808.03 ms，首事件仅 1/5 达标，已撤回转发改动。容器停止前确认消息流和待确认数均为零。未切换主站，未调用真实模型。
+
+保留实验专用的 HTTP 连接、关系存储分段和客户端晚发统计，保留 SSE 断开后任务独立完成的回归。撤回后 188 项针对性测试、6 文件 Ruff 与 Linux 目标 Mypy 通过，未跑全套。另以 32 个模拟计时局核对 100 次诊断读取的新增字段。下一步对照客户端调度和同一时段的 API 事件循环延迟，沿用原验收条件。新旧实验 API 和客户端需成套使用。
+
+## 2026-12-29 家用机复验与第 9 阶段接续
+
+本地 main 同步至 `fecbdf6`，开发分支 `codex/stage9-home-verification`。按[任务表](../tasks/async-execution-roadmap.md)在独立容器完成两批离线对照，各 0/5。修复[客户端](../../scripts/benchmark_worker_lab.py)定时器早醒，新增[实验专用的分段计时](../../apps/api/lab_history.py)。[实测、复现和下一步](../learning/system-optimization-log.md)含各轮历史 P95 与成对诊断样本。136 项针对性回归与 4 文件静态检查通过，未跑全套。尚未定位全部延迟来源，暂不扩大线程池或切换主站。
+
 ## 2026-12-29 微服务迁移评审
 
 [评审与建议](../research/microservices-migration-review-20261229.md)整理了第 9 阶段的性能取舍和验证顺序。下一步在第二台电脑按同一提交复现三组对照，区分事件循环、线程排队和数据库等待。此次仅审查与整理文档，未重跑压测、调用模型或切换主站。

@@ -5,8 +5,10 @@ import json
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
-from time import time_ns
+from time import perf_counter_ns, time_ns
 from typing import Any, Literal
 from uuid import UUID
 
@@ -121,7 +123,24 @@ def _terminal_checkpoint_transition(
     return expected == current
 
 
+@dataclass(slots=True)
+class EpisodeReadTiming:
+    """Monotonic boundaries for one complete relational read, when requested."""
+
+    entered: int = 0
+    connected: int = 0
+    fetched: int = 0
+    validated: int = 0
+
+
+episode_read_timing: ContextVar[EpisodeReadTiming | None] = ContextVar(
+    "episode_read_timing", default=None
+)
+
+
 def _episode_row(connection: Connection, episode_id: UUID) -> Row[Any] | None:
+    if (timing := episode_read_timing.get()) is not None:
+        timing.connected = perf_counter_ns()
     return connection.execute(
         select(
             _episodes.c.kind, _episodes.c.payload, _episodes.c.sha256, _episodes.c.fake_scenario
@@ -236,7 +255,12 @@ class RelationalEpisodeStore(ABC):
         self, episode_id: UUID, *, known_digest: str | None = None
     ) -> tuple[EpisodeArtifact | None, str | None]:
         """Return a checked version, omitting the artifact only if absent or unchanged."""
+        timing = episode_read_timing.get()
+        if timing is not None:
+            timing.entered = perf_counter_ns()
         row = self._row(episode_id)
+        if timing is not None:
+            timing.fetched = perf_counter_ns()
         if row is None or row.kind == "checkpoint":
             return None, None
         if row.kind != "finished":
@@ -246,6 +270,8 @@ class RelationalEpisodeStore(ABC):
             return None, row.sha256
         artifact = EpisodeArtifact.model_validate_json(row.payload)
         validate_completed_episode(artifact, episode_id)
+        if timing is not None:
+            timing.validated = perf_counter_ns()
         return artifact, row.sha256
 
     def _row(self, episode_id: UUID) -> Row[Any] | None:
