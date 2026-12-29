@@ -1,5 +1,476 @@
 # Current state
 
+更新日期 2026-12-29。需求唯一来源为 `docs/product/requirements.md` **V0.6**。
+
+## 2026-12-29 微服务迁移评审
+
+[评审与建议](../research/microservices-migration-review-20261229.md)整理了第 9 阶段的性能取舍和验证顺序。下一步在第二台电脑按同一提交复现三组对照，区分事件循环、线程排队和数据库等待。此次仅审查与整理文档，未重跑压测、调用模型或切换主站。
+
+## 2026-12-28 风邮岛进入 GridWorld
+
+打开 `/gridworld/windpost`，或从「GridWorld → 风邮岛」进入。场景单独加载，不启动 Agent，不生成 Episode。原 GLB 原样移动至 `apps/web/windpost`，查看器与离线打包共用源码。站位、可编辑工程、[离线生成和验收说明](../../assets/windpost-island/README.md) 仍在原目录。Docker 构建上下文已包含新入口，未重建容器。
+
+本机 Web 类型检查、生产构建、71 项 Node 测试和 8 项 Edge 检查通过（gridworld、windpost 及服务身份检查）。Edge 另验离线版、主站与雾港互切、全屏和 320 至 1440 像素布局。开发与生产预览直达页均可加载九个视角。未请求真实模型，未跑整套浏览器或后端回归。构建仍提示大分包和依赖注解。
+
+## 2026-12-28 双机整合 · 开发分支 codex/home-integration
+
+从工位 `ba3aecf` 接续，保留多 Agent、审批、雾港、京东云路由和第 9 阶段隔离试验。家里分支补入可取消的请求排队、MCP 回环连接隔离、任务目录与只读诊断、批次历史回归及[风邮岛](../../assets/windpost-island/README.md)。交接、失败记录和复现见[双机接续](workstation-sync.md)。主站执行链与第 9 阶段验收状态不变。下方两台电脑早期记录分别反映整合前的状态。
+
+## 2026-12-28 阶段 9 进行中 · 双机复验与第 9 阶段交付
+
+[十五阶段表与发布顺序](../tasks/async-execution-roadmap.md) · [本机三组结果和 PowerShell 复跑步骤](../learning/system-optimization-log.md)。队列 5 轮中 2 轮同时达标，仍差历史查询相对线程的目标。新命令 `python -m scripts.benchmark_worker_lab --compare 14351 14352 14354` 已跑 624 局，退出 1 且有完整报告。84 项离线回归、Ruff 和 Mypy 通过。未保留临时服务获取改法，未切换主站或调用模型。
+
+负责人随后确认提前同步完整开发版，包含多 Agent 和配套资产。从已获取的 main 版本 88b2262 建独立分支，保留工位开发树和主分支。见[双机接续说明](workstation-sync.md)。早期交接中的本地保留约束为当时安排。
+
+保持 8 并发、每组 32 局及轮换历史不变。先按同一 2.5 秒历史请求窗口统计两组实时流事件数、完成包的字节数与循环延迟，验证队列单位时间处理更多局时，响应编码和发送是否挤占历史读取。保留校验、来源冲突检查和原性能目标。未收到 ID 时先查登记。真实模型调用或切换主站前先请示负责人。
+
+## 2026-12-28 阶段 9 进行中 · 断点插入与提交等待
+
+[十五阶段表](../tasks/async-execution-roadmap.md) · [分类实测与取舍](../learning/system-optimization-log.md)。第 9 阶段暂不切换。仅隔离 PostgreSQL，_Writer 在同一租约内完成首次提交后跳过重复 INSERT，保留逐步事务、锁和冲突校验。恢复用例检查中断前及执行者接管后的插入次数。实验库已还原默认同步设置，容器已停。
+
+本轮 1,920 个离线计时局、6,000 次历史读取。最终 640 局同配置对照中，每局插入尝试从 10 次降至 1 次，提交仍为 11 次。10 对中 7 对吞吐提高，6 对整局 P95 改善，7 对历史 P95 回退超过 10%，包含一组客户端历史 P95 8.14 秒。没有主站性能结论。本机定向 73 项通过，排除 1 项真实 DeepSeek，保留 1 条 Starlette 弃用警告。两个改动文件 Ruff 检查、格式和 Mypy 通过。 无真实调用、云端迁移或 GitHub 操作。
+
+先在相同资源下分开验证冷启动与稳定运行时的历史 GET，记录从线程返回到 API 恢复处理的等待、事件循环延迟和响应发送耗时，核对 8 秒异常能否复现。保留异常组，按预先固定的预热条件复测同循环、线程、队列三组，再按 ADR-065 检查切换条件。未收到 ID 时先查登记。真实调用或主站切换前先请示负责人。
+
+## 2026-12-28 阶段 9 进行中 · PostgreSQL 状态读取与 Worker 耗时
+
+[十五阶段及微服务进度](../tasks/async-execution-roadmap.md) · [分类实测与限制](../learning/system-optimization-log.md)。前 8 项已按范围验证，主站保持原路径。隔离队列只调整单次状态读取的事务方式。10 组配对中，状态读取累计持有连接时间降低 35.2%，历史等连接 137/1,000 → 85/1,000。整局 P95 有 5 组回退超过 10%，未达切换条件。定向 73 项通过，排除 1 项真实调用，Ruff 与 Mypy 通过。仅本机离线，未提交 GitHub。
+
+先拆分 Worker 提交事务至连接归还的耗时，区分数据库提交、连接清理与进程调度，并同步记录 Redis 进度发送。用相同负载交替验证，保留连接检测和断点持久性，再按 ADR-065 同跑三组。未收到 ID 时先查登记。真实调用或主站切换前先请示负责人。
+
+## 2026-12-28 阶段 9 进行中 · P1-A 网页缺项提示与恢复
+
+[分类记录与验证范围](../learning/system-optimization-log.md) · [十五阶段表](../tasks/async-execution-roadmap.md)。目录按来源提示 BFCL Python、Java 或本机模型配置异常，支持一次只读刷新，兼容无新字段的响应。83 项 Python、63 项 Node、11 项 Edge 定向检查通过，Ruff、Mypy、网页类型与独立构建通过。未改主站、调用真实模型、改云库或提交 GitHub。
+
+复算上轮数据，取连接占两组慢样本平均耗时差的约 39.1%。历史相对目标仍为 1/5。下一步用同一轮换负载追踪连接借出到归还的时间，区分历史查询与其他操作，检查等待是否集中在少数长时间占用上。先保留连接池参数、连接检测、来源冲突与完整性检查，按原标准复验。未收到 ID 时先查登记。真实调用或主站切换前先请示负责人。
+
+## 2026-12-26 阶段 9 进行中 · 连接耗时与 P1-A 目录容错
+
+[分类记录与验证命令](../learning/system-optimization-log.md) · [十五阶段表](../tasks/async-execution-roadmap.md)。320 局离线计时、1,000 次历史查询。队列组 64/500 次等待连接，最慢 25 次的总耗时中，等待占 11.05%，检测占 4.03%，没有新建连接。相对线程基线的历史 P95 仅 1/5 过线。保持池配置，容器已停，卷保留。
+
+[API 服务](../../apps/api/service.py)修复模型清单坏行截断及可选子集损坏导致整份目录失败。Java 异常时另 33 项可用，缺失来源暂只写安全日志。[测试](../../tests/unit/test_model_catalog_responsiveness.py)与相关离线回归共 82 项通过，两文件 Ruff、Mypy 通过。未切主站、请求真实模型、修改云库或提交 Git。
+
+下一步按需求 §29 确认 P1-A 的可选缺项清单与网页提示后，再做旧响应兼容、单来源损坏、恢复与手动刷新回归。单局历史相对目标仍未达标，不扩大连接池，不跳过连接检测、来源冲突或完整性检查。未收到 ID 时先查登记。真实调用或主站切换前先请示负责人。
+
+## 2026-12-26 阶段 9 进行中 · 重复历史读取与合并实测
+
+[分类记录与验证命令](../learning/system-optimization-log.md) · [十五阶段表](../tasks/async-execution-roadmap.md)。新增轮换历史 ID 和开跑前错局检查，58 项定向测试、两文件 Ruff 与 Mypy 通过。两批离线合计 1,600 个计时局、5,000 次负载中历史读取。第一批队列固定、轮换相对各自线程组的历史目标均 1/5。第二批固定组实际合并 144/500 次，历史相对目标 0/5。轮换组零合并也有明显波动，临时合并未进正式代码。实验容器已停，卷保留。无主站切换、真实请求、云库或 GitHub 写入。
+
+下一步在同一轮换负载下分开记录连接池排队、新建连接与连接检测耗时，先查它们在最慢请求中的占比。若没有集中瓶颈，停止调整连接池参数，按阶段 9 的 P1-A 清单核查单局目录缺项。保留原准入门槛、来源冲突和完整性校验。未收到 ID 时先查登记。真实调用或主站切换前先请示负责人。
+
+## 2026-12-26 阶段 9 进行中 · CPU 分配复测与压测客户端校验
+
+[分类记录与验证命令](../learning/system-optimization-log.md) · [十五阶段表](../tasks/async-execution-roadmap.md)。固定 8 Worker、8 并发，首测与反向复测共 1,600 个计时局。给 API 留 2 个逻辑 CPU 时历史 P95 有 9/10 轮低于共享组，但相对线程基线仅 1/10 轮通过全部指标。未将该分配写入默认配置。压测客户端修复了错配、重复与结束后数据未拦截的问题，57 项离线定向测试通过。两批实验容器均已停止，数据卷保留。
+
+下一步在隔离环境分别读取固定与轮换的已保存成品，核对负载下的排队、查询、结果校验和响应耗时。保留现有验收基线。未调用真实模型、切换主站或提交 GitHub。
+
+## 2026-12-26 阶段 9 进行中 · 任务登记不再阻塞其他任务续租
+
+[对照数据与验证命令](../learning/system-optimization-log.md) · [十五阶段表](../tasks/async-execution-roadmap.md)。修复实验区 PostgreSQL 登记锁，29 项离线测试通过。修复前后各 800 个计时局，8 Worker 领取 P95 中位数从 150.91 降至 47.13 ms。修复后历史 P95 为 85.55 ms，同轮线程组 34.44 ms。无一配置同时通过所有门槛。
+
+下一步固定 8 Worker 比较历史查询与执行进程是否争用 CPU，保持校验、持久化与总资源一致。实验容器已停，保留卷。未调用真实模型、改云库、切主站或提交 GitHub。
+
+## 2026-12-26 阶段 9 进行中 · API 首次初始化互斥与等速对照
+
+[复测数据和测试命令](../learning/system-optimization-log.md) · [十五阶段表](../tasks/async-execution-roadmap.md)。冷启动时 8 个并发请求可创建 8 个服务实例，已改为同进程初始化互斥，支持首次失败后再试。101 项离线定向测试通过。省去线程切换的异步依赖候选未采用。
+
+本轮共 656 个不同离线计时局。按 2 局/秒提交，队列组与线程组历史查询 P95 中位数分别为 24.27 和 39.43 ms，队列组首事件仍偏慢。该补充实验不替代原 8 并发门槛。下一步对照 Worker 数量，未切换主站或调用真实模型。专用容器已停，保留数据卷。
+
+## 2026-12-26 阶段 9 进行中 · 限流开启时保留登记
+
+[分类记录](../learning/system-optimization-log.md) · [十五阶段表](../tasks/async-execution-roadmap.md)。Redis 优先级写入失败时保留 PostgreSQL 登记。停 Redis、提交 3 局、停 API、恢复两项服务后，原请求 3/3 首次领取完成。模型限流未放宽。29 项离线定向测试通过，实验容器已停，数据卷保留。
+
+800 局压测中，分开客户端进程仍未达到历史查询相对目标。下一步分段测服务端历史读取。未调用真实模型，未动主站、云库或 GitHub。真实调用与切换前先请示。
+
+## 2026-12-25 阶段 9 进行中 · 历史读取隔离与未入队对账已验证
+
+[分类优化记录](../learning/system-optimization-log.md) · [十五阶段表](../tasks/async-execution-roadmap.md)。960 局 Fake 与 3,000 次历史查询核验通过。独立读取在正式对照的 5 轮中 4 轮优于共享进程，但相对线程组的历史门槛仅 1/5 达标，不推广。另有 8 局在 Redis 离线时已登记，重开原派发器后按原 ID 完成，无补发。26 项离线回归通过。实验容器已停，主站、真实模型、云库和 GitHub 未动。
+
+下一步测量同一客户端同时处理实时流和历史请求的调度影响，检查启用限流后在登记前断线的边界。真实调用和主站切换前须先请示负责人。
+
+## 2026-12-25 阶段 9 进行中 · 普通断线找回和离线排空已验证
+
+[故障记录与范围](../learning/system-optimization-log.md) · [十五阶段表](../tasks/async-execution-roadmap.md)。普通工作台与 GridWorld 本地执行在当前历史条目保留已收到的运行 ID，刷新、前进后退只读查询，首条事件前断线仍无法反查。Edge 28 项含代理校验、Node 63 项、类型检查与构建通过。模拟模型请求进程退出、慢响应和未知用量 3 项通过。停止入口后 8 个已入流任务排空，仅 1 个新任务走旧线程。实验服务已停，未调用真实模型或切换主站。
+
+下一步定位历史查询响应头等待并复验相对门槛，补已登记未入流时的回退核对。当前仍为阶段 9，不跳到阶段 10。
+
+## 2026-12-25 阶段 9 进行中 · 历史分段诊断完成，保留原服务配置
+
+[分段结果与五轮复测](../learning/system-optimization-log.md) · [十五阶段任务表](../tasks/async-execution-roadmap.md)。480 局与 1,500 次读取核验通过。E8 历史 P95 为 64.48 ms，线程组为 41.43 ms，只有 1/5 轮达到相对目标。新增压测客户端发起延迟、响应头与正文分段计时。临时实验配置未推广，隔离容器已停。未调用真实模型。
+
+下一步按 P0-B 核查普通运行从请求 ID 到 Episode ID 的找回边界和回退。历史延迟重点核对流式响应与只读查询的调度竞争。不跳到阶段 10，不把未知结果重发。
+
+## 2026-12-25 阶段 9 进行中 · 批次轮询已优化，历史详情仍未达标
+
+[分类记录与数据](../learning/system-optimization-log.md) · [十五阶段任务表](../tasks/async-execution-roadmap.md)。本地完成按 batch_id 轮询。200 批模拟历史的活动刷新 P95 从 329.49 降到 15.32 ms。另测 480 局离线首关，E8 吞吐、首事件和整局过线，历史详情 GET P95 中位数 73.61 ms，B 为 28.75 ms，相对门槛 0/5。未调用真实模型，未切换主站。
+
+下一步先拆分历史详情连接等待、读取、校验和序列化，验证瓶颈后再同条件复测。继续核对普通运行找回与在途结果未知时的回退。批次接口可通过省略参数回退，不改历史。
+
+## 2026-12-25 阶段 9 进行中 · 独立进程恢复与断流回归通过
+
+[十五阶段任务表](../tasks/async-execution-roadmap.md)已纳入 GitHub 独立评审分支 fccf6d6 的六组建议。原编号和顺序不变。[验证记录](../learning/system-optimization-log.md)区分了四种浏览器断流、独立进程重启以及新请求走线程路径的验证范围。
+
+下一项仍是第九阶段，按 ADR-065 复测首事件和历史查询 P95，单独测活动批次的历史读取放大。主站仍走原路径，未批准部署。切换前验证普通运行只读找回、旧队列对账和新流量回退。不得重发未决请求。本轮未调用真实模型，实验服务均已停止。
+
+## 2026-12-24 阶段 9 进行中 · 首次真实异步隔离验证通过
+
+京东云 DeepSeek 首关一局通关，8 次模型调用、8 次成功动作，累计 21,476 Token，59 条事件断开后只读补齐。一次性授权已消费，不补跑。详见[分类记录](../learning/system-optimization-log.md)与[十五阶段任务表](../tasks/async-execution-roadmap.md)。
+
+本轮仅用宿主机工作线程及临时 PostgreSQL、Redis 验证。主站未切换。下一步仍是阶段 9，先用离线故障注入验证独立进程和回退，再复测首事件和历史查询 P95。真实调用与部署另行核对。
+
+## 2026-12-24 同步主线四项改动 · 下一项仍为阶段 9（P0）
+
+本地开发版选择性整合主线到 `6d94ac9` 的近期记录、京东云 DeepSeek 消息编码、批次清单读写与预算提示。保留多模型、多 Agent 和异步执行实现。[分类记录与验证](../learning/system-optimization-log.md)已更新。
+
+按[十五阶段任务表](../tasks/async-execution-roadmap.md)继续。阶段 9 先隔离验证一条真实模型异步链路的重连、去重、用量、失败原因与回退。本轮未发真实请求，未切换主站。
+
+## 2026-12-23 阶段 8 压测完成 · 下一项为阶段 9（P0）
+
+[十五阶段任务表](../tasks/async-execution-roadmap.md) · [测量方法、结果和复测命令](../learning/phase8-gridworld-performance-20261223.md)。本机离线 30 轮共 960 局计时，另有 30 局预热。无重复完成或待确认消息。吞吐、整局延迟改善，首事件及历史 GET 未达到推广目标。压测项目已停止，原监控项目保留。未改主站、调用模型或提交 GitHub。
+
+阶段 9 先设计单局真实请求的隔离执行、计量、防重和回退，注意结果未知时不能补发。主站切换仍需解决延迟退化并复测。后续按任务表顺序执行。
+
+## 2026-12-23 开发续接 · 阶段 8（P0）待开始
+
+先读[十五阶段任务表](../tasks/async-execution-roadmap.md)的状态列。阶段 1–7 已按原范围验收。接下来复用离线首关对照新旧架构，固定限流条件，分开测量监控开销。先查瓶颈再改代码。阶段 9 的真实模型异步接入和主站切换仍待验证，阶段 10–15 按表推进。
+
+## 2026-12-23 异步执行 · 阶段 7 本机离线已验收
+
+[七阶段任务表](../tasks/async-execution-roadmap.md)已按顺序完成各阶段约定验证。实验项目 `al-mon23` 保持运行，9 个容器均运行中，两个队列积压均为 0，四条规则健康，无活动告警。[只读看板](http://127.0.0.1:13000/d/agentlabyrinth-queues) · [告警](http://127.0.0.1:19090/alerts)。本轮 102 项定向测试通过。未切换主站，未访问云库、调用模型或提交 GitHub。后续若评估主站切换，先对比相同负载下开关采集的查询延时和吞吐。
+
+## 2026-12-23 异步执行 · 阶段 6 本机离线已验收
+
+工作类型为服务解耦。本机实验新增 `compose.evaluation.yaml`、`evaluation_jobs`、单局评审队列及评测提交和只读查询。评审进程停机时四局离线批次仍完成。恢复后 3 个模拟评审按预期保存，重启查回无新增调用。定向测试 100 项通过。接口、证据及限制见[七阶段任务表](../tasks/async-execution-roadmap.md)和 [ADR-066](../adr/ADR-066-cloud-postgresql-transition.md)。
+
+隔离服务已停。未修改主站运行配置、上传云库、调用真实模型或提交 GitHub。下一项为阶段 7 可观测性建设，尚未部署 Prometheus 或 Grafana。
+
+## 2026-12-23 异步执行 · 阶段 5 本机离线已验收
+
+离线首关可关页后继续执行，回到 GridWorld 点「重新连接本局」用 GET 查看进度和回放。浏览器仅保存最近一局待查看的请求 ID。Edge 关页重开和中断响应流两局均只提交一次，另测完全断开后后台完成。三局合计 24 次离线决策。验证与限制见[七阶段任务表](../tasks/async-execution-roadmap.md)。未切换主站，未调用真实模型或改动云库。
+
+下一项按阶段 6 评估 Judge 和批量评测接入异步队列。阶段 7 监控保持原顺序。
+
+## 2026-12-23 异步执行 · 阶段 4 隔离验证通过
+
+本机 4 个 Worker 共享 Redis 调度，离线首关和进程故障接管通过，57 项定向测试通过。另在宿主机用京东云 DeepSeek 做 4+4 次短决策，全部正确，峰值并发 4 → 2，整组耗时 1.09 → 1.58 秒。一次性授权已用完。主站、云库和真实调用恢复流程保持原样。详见[验证与复测](../tasks/async-execution-roadmap.md)。
+
+下一项按阶段 5 处理后台运行、页面重连和实时事件回放。先核对关页后的任务寿命与读取协议，再验证重连不会触发第二次执行。
+
+## 2026-12-22 异步执行 · 阶段 3 本机离线已验收
+
+[七阶段任务表、证据与复跑](../tasks/async-execution-roadmap.md)。PostgreSQL 已按执行者和版本保护保存，离线首关可从已验证断点接管。18 项专项通过。接管中网页可能暂时停在原前缀，完成时补齐。下一项为阶段 4，先明确并发、速率、优先级的作用范围，用同任务和负载做基线。当前队列只接 Fake，真实 DeepSeek 端到端对照需先确定模型入口、请求数和费用边界，未知结果不得自动补发。未动主站、云端或 GitHub。
+
+## 2026-12-22 异步执行 · 阶段 2 本机联合调度已验收
+
+[进度、证据与复跑](../tasks/async-execution-roadmap.md)。本机独立配置接通 PostgreSQL 登记、Redis 派发、两个 Worker 和 Web 事件回读。17 项专项通过，两轮共 12 局离线首关全部完成。主站、原实验、云库未切换。下一项为阶段 3，先定执行权版本、租约和保存事务的校验边界，再验证领取后崩溃、执行者恢复与重复通知。真实请求结果未知不自动重发。
+
+## 2026-12-22 异步执行 · 阶段 1 本地登记已验收
+
+[七阶段任务表、证据与复跑命令](../tasks/async-execution-roadmap.md)是接续入口。下一项为阶段 2，Redis Streams 与 PostgreSQL 联合调度。先核对登记、派发和回读使用同一份记录，保持原网页契约。现有 Worker 实验仍依赖 SQLite 调度和共享锁，主站未切换。阶段 3 再核验失效执行者与故障恢复。负责人同意用 DeepSeek 验证真实链路，本轮只登记离线任务。
+
+## 2026-12-21 东京写入对照与批量核验
+
+[性能诊断与性能优化](../learning/postgres-connection-diagnostics-20261221.md#性能诊断--东京成品写入配对实测)。本轮新增 42 局 Fake 的授权已消费。自动提交 20 对均更快，重连 6 次查询核验全部 42 局一致。111 项相关测试通过。保留现有主站和 Worker 事务。上轮异常未复现。后续先在慢请求出现时核对分段耗时，不自动追加云数据。
+
+## 2026-12-21 分段诊断与断点间隔对照
+
+[优化日志](../learning/system-optimization-log.md) 已给 49 条带日期的旧记录补上主要工作类型，本轮按性能诊断、性能优化和架构验证分别记录。[测量和复验](../learning/postgres-connection-diagnostics-20261221.md)。东京仅执行只读诊断，首次取连接 2.13 秒，未复现近 24 秒等待。本机已建表初始化中位数下降 79.63%，增量断点为离线验证。102 项相关测试通过。仍需同条件云写入分段对照。主站、正式格式和云端历史保持原状。
+
+## 2026-12-21 Supabase 往返优化与只读对照
+
+[对照结果及免输入复测](../learning/supabase-pilot-20261221.md)。单行查询取消额外事务往返，保留断点写事务。东京两轮配对读取 P50 降约 65%，40 对结果一致。第二轮独立写入 P50 642.46 ms，首次连接近 24 秒，下一步分段定位，暂不切主站。Windows 凭据已独立进程验证，97 项相关测试通过。本轮仅新增 21 局模拟成品。
+
+## 2026-12-21 Supabase 免费测试项目
+
+[试点实测与复跑](../learning/supabase-pilot-20261221.md)。按负责人最新选择，先做东京独立模拟成品试点，ADR-066 后续生产迁移仍待确认。21 局全量回读一致，重连末局成功。20 局计时写入 / 读取中位数 194.53 / 186.86 ms。地址占位符与证书校验已修复，16 项相关测试通过。主站和断点仍在本地，无历史迁移、自动同步或 GitHub 提交。
+
+## 2026-12-21 四进程存储对照
+
+[验证与复跑](../learning/storage-pair-20261221.md)。实验栈空库并发启动和单局读取已修复，83 项集成测试通过。8 个执行进程零重启，250 局回读成功。本轮临时栈已停止，保留原卷。主站仍用 SQLite。下一项为 [ADR-066](../adr/ADR-066-cloud-postgresql-transition.md) 第一批审批，先在本地 PostgreSQL 验证任务登记、执行版本和过期写入拒绝，再谈云端试点。历史读取尖峰待分段测量。未开通云资源、上传数据或提交 GitHub。
+
+## 2026-12-18 千问与 GLM
+
+主站 19981 已加载 11 条真实模型线路及 Fake。工作台单次和 GridWorld 增加京东云 Qwen 3.8 Max、GLM 5.3 Flash A，支持历史同配置对比。见[接入与验证记录](../learning/system-optimization-log.md)。仅做目录读取与离线验证，负责人自行启动真实运行。未提交 GitHub。
+
+## 2026-12-18 PostgreSQL 隔离验证与单次模型扩展
+
+[本地验收](../learning/postgres-jdcloud-20261218.md)。4177 使用独立 PostgreSQL、Redis 和 Fake 第一关。19981 主站保持 SQLite，在工作台与迷宫开放京东云 GPT 和 Claude 共四条路由。两次真实小额工具检查成功，未发真实整局。验证细节与下一项性能复测见链接。无 GitHub 提交或历史迁移。
+
+## 2026-12-18 队列瓶颈复核
+
+[分段数据与判断](../learning/worker-lab-20261217.md#queue-timing)。实验队列保留合并接单，日常平台未切流。先做 2 进程与线程对照，核对接单尾延迟和写锁等待。未新增模型、迁移业务库或推送。
+
+## 2026-12-18 独立执行与排队恢复验证
+
+[ADR-065](../adr/ADR-065-gridworld-execution-services.md) 已确认分阶段隔离试验，取代下方待讨论状态。[结果、启动与回退](../learning/worker-lab-20261217.md)记录四组对照、3 个等待超时样本和修正、Redis 重启防重及 Edge 刷新回读。单机 Docker 队列实验 4176 只支持本地 Fake 首关。直连隔离了历史读取，排队拖慢首事件，维持日常原路径。下一步先测调度和数据库分段耗时，未进入正式库迁移或真实推理。未提交 Git。
+
+## 2026-12-17 微服务方向，暂不部署
+
+负责人明确优先评估服务拆分和中间件，暂停持久索引路线。[ADR-065](../adr/ADR-065-gridworld-execution-services.md) 为 Proposed，包含目标架构、决策条件、故障矩阵和首张开发卡。[六轮复跑记录](../learning/system-optimization-log.md#worker-baseline)使用现有离线首关，未测试新服务。下一步待负责人确认独立执行服务原型的范围，再验证直连、Redis Streams 与线程三者的取舍。当前运行代码、业务库、依赖、Compose 配置和 GitHub 保持原状。
+
+## 2026-12-17 京东云模型接入
+
+本机已使用京东云 DeepSeek 1214-a。历史官方记录按原 ID 读取。模型目录、ToolLab、GridWorld、审批、实验、评审、冷链和雾港沿用现有入口。两条 1214 线路真实 ping 均成功，其他型号和测试范围见[系统优化记录](../learning/system-optimization-log.md)。未提交 GitHub。
+
+## 2026-12-17 GridWorld 历史查询
+
+[复验、源码与命令](../learning/system-optimization-log.md)已记录。SQLite 先按时间和 ID 排序，再按需检查环境。对比页每次重验正文摘要，仅复用最近一页未变化的已验证结果。固定 256 局、四对离线复验下，服务端重复生成对比页摘要的 P95 下降 69.9%。另在 8 个写进程下固定 30 次历史查询，P95 下降 58.3%。单局详情和写入吞吐未确认改善。完整 Python 回归 958 项通过。下一步测低命中率与大库扫描，再决定索引方案。[ADR-064](../adr/ADR-064-postgresql-storage-evaluation.md) 仍为 Proposed。无真实调用、业务库迁移或 GitHub 同步。
+
+## 2026-12-16 两年期性能优化目标
+
+负责人明确本轮优化面向长期工程实践与求职，课堂展示不作为验收条件。按系统吞吐、尾延迟、资源开销和恢复正确性排优先级。每次保留可复跑命令、代码版本与未提交差异、环境、样本量、原始结果和取舍。只有同条件验证的前后差异才作为简历量化依据，注明离线或真实负载。
+
+## 2026-12-16 存储评估
+
+[SQLite 短事务对照与复验](../learning/system-optimization-log.md)已完成。[存储入口](../../packages/infrastructure/sqlite_episode_store.py)先校验快照，拿锁后复核并拒绝冲突。8 进程每轮 96 局的四对离线测试中，吞吐提升 35.5%，单局 P95 降低 31.6%，每局 CPU 时间增加 4.0%。完整 Python 回归 956 项通过，Starlette 报一项弃用警告。未跑前端或远端 CI。下一步固定历史库规模和读请求数，定位混合负载下历史查询 P95 上升的原因。[ADR-064](../adr/ADR-064-postgresql-storage-evaluation.md) 保持 Proposed。未部署 PostgreSQL、迁移历史、调用真实模型或更新演示容器。
+
+## 2026-12-15 Docker 演示验收
+
+[部署指南](../learning/docker-local.md) 和[验收样本](../learning/system-optimization-log.md)已更新。演示入口 [GridWorld](http://127.0.0.1:4173/gridworld) 使用独立卷。四服务健康，Fake 迷宫和 ToolLab 实际走完 MCP，三份存档在容器重建前后哈希一致。未发起真实模型请求。下一步核对另一台电脑空缓存构建。
+
+## 2026-12-14 GridWorld 并发查询和 Docker 本机演示
+
+已在本地集成目录增加可选的 [Fake 执行线程](../../apps/api/main.py) 和[并发诊断](../../scripts/benchmark_gridworld.py)。启动 API 前设置 `AGENTLABYRINTH_FAKE_GRIDWORLD_THREAD=1`，只影响新发起的 GridWorld 离线流式运行。设置为 0 并重启即可恢复默认调度。三轮八并发对照中，历史查询 P95 的中位数从 1,772 ms 降至 86 ms，代价是吞吐下降约 8.4%。[具体方法与限制](../learning/system-optimization-log.md) 中记录了每组采样情况。
+
+默认配置 `python -B -m pytest -q -p no:cacheprovider --tb=short` 通过 952 项，Starlette 测试客户端有一条弃用提示。开启配置后单独运行 `tests/integration/test_gridworld_mcp_product.py` 和 `tests/integration/test_gridworld_product.py`，共 46 项通过。三个变更 Python 文件通过 Ruff 格式、静态检查和 Mypy。两个 MCP 工具发现、Web 构建和本机代理联调均已验证。未调用真实模型、未提交 GitHub。
+
+[Docker 本机演示](../learning/docker-local.md) 已提供构建文件、隔离命名卷和启动说明。Compose 配置和规范校验通过。2026-12-15 已完成四服务构建、健康检查、Edge 离线运行及重建回读。尚未接入独立 Worker、消息队列或 PostgreSQL。
+
+## 2026-12-12 GridWorld MCP 同机互斥与轨迹性能
+
+本地集成工作区已完成 [ADR-063](../adr/ADR-063-gridworld-local-execution-lock.md)。首次运行和显式续跑共用每局文件锁，执行中另一个 API 无法接手，进程退出后可从已确认的安全点继续。部署时请让访问同一存档的 API 全部使用本版。锁仅适用于同机，未新增独立 Worker、队列、数据库表或外部服务，未提交 GitHub。
+
+从 [EpisodeService](../../apps/api/service.py) 的 `_run_gridworld`、`gridworld_mcp_execution` 和 `resume_episode` 阅读。详见[优化记录与复测命令](../learning/system-optimization-log.md)及[故障测试](../../tests/integration/test_gridworld_mcp_product.py)。`python -B -m pytest -q -p no:cacheprovider --tb=short` 实跑 951 项通过，22 格固定回归零退化。均为离线验证。下一步先量化高并发下 API 读延迟、排队和 SQLite 写锁等待，再决定是否引入持久任务队列或 PostgreSQL。
+
+## 2026-11-21 冷链协作 UI 体验精修完成
+
+按 `design-taste-frontend`（`app-screens.md`）与 `ui-ux-pro-max` 规范，对冷链对照与逐回合回放界面完成了无破坏精修（保持原 API 契约与 14 份历史产物 SHA-256 不变）：
+
+1. **表格数字与语义着色对齐**：[CooperativeComparison.tsx](../../apps/web/src/CooperativeComparison.tsx) 与 [cooperativeComparison.css](../../apps/web/src/cooperativeComparison.css) 中为指标数值列启用 `tabular-nums` 等宽右对齐；任务结果在通过时应用绿色语义色、失败终止应用红色；非法动作大于 0 时醒目提示。
+2. **二维观察区适配双向三消息与角色身份**：补全 `propose_substitution`（提出替代）与 `approve_substitution`（批准替代）等动作映射；消息横幅按消息类型（`brief` / `proposal` / `approval`）区分显示流向与状态边框；为协调员（蓝调）、执行员（青调）、单 Agent（紫调）设置了符合无障碍对比的浅底角色标签。
+3. **角色视角回放渐进披露**：逐轮消息增加结构化文字摘要（订单要求、盘点批次数、替代提案批次与批准状态等），将完整的原始 JSON 折叠进 `<details><summary>查看原始载荷</summary>`，降低视觉噪点并保留审计原貌。
+4. **回放控制条触控热区与响应式收拢**：将回合滑块与步进按钮组合成独立的步进控制组，按钮和下拉选择框均提供符合触控标准的最小操作高度（`2.5rem` / `40px`），移动端与窄屏下单列整齐排布。
+5. **门禁与回归验证**：前端 `typecheck`、`build`、59 项 Node 单测通过；Playwright Edge E2E（`cooperative.spec.ts`，含 API 代理身份核对）2 项通过；后端 Python 51 项定向测试通过；`git diff --check` 检查通过。
+
+## 2026-11-21 ADR-062 接入 DeepSeek 单动作 JSON 协议与真实对照入口
+
+按负责人选择的优化项，已为第二个冷链任务 `cold-chain-substitution-001-v1` 接入 `cold-chain-single-action-json-v1`（`schema_version = "1.2"`）及 CLI 真实对照入口（本轮仅完成离线替身验证，未发起真实付费请求，既有保存产物保持不变）：
+
+1. **工具契约消歧（按 `tool-design` 规范）**：在 [cold_chain_substitution.py](../../packages/environments/cold_chain_substitution.py) 的工具描述中明确 `propose_substitution` 须在收到简报后调用，且 `approve_substitution` 的 `proposal_ref` 在 `team` 模式下取自执行员提案、在 `single` 模式下取自自身 `inventory_ref`。
+2. **Runner 与校验扩展**：[cooperative_substitution.py](../../packages/application/cooperative_substitution.py) 支持 `schema_version = "1.0" | "1.2"`、`runtime = "fixed-turn-fake-v1" | "fixed-turn-deepseek-v1"`、`action_protocol = "native-single-tool-v1" | "cold-chain-single-action-json-v1"`，强制真实运行携带 `on_request` / `on_turn` 持久化钩子并校验真实/模拟 Token 标记与跨协议隔离。
+3. **CLI `deepseek-pair --task` 支持**：[scripts/cooperative_handoff.py](../../scripts/cooperative_handoff.py) 的 `deepseek-pair` 新增 `--task`（默认仍为 `cold-chain-handoff-001-v1`），可在新目录为 `cold-chain-substitution-001-v1` 生成 `plan.json`、`single-progress.json`、`team-progress.json`、两臂 `run.json` 与 `comparison.json`。
+4. **离线 HTTP 替身测试与门禁**：在 [test_cooperative_substitution.py](../../tests/integration/test_cooperative_substitution.py) 新增 `test_deepseek_pair_substitution_single_action_json_protocol`，验证单 Agent 4 轮、双 Agent 6 轮（3 条双向消息）在严格单动作 JSON 协议下完整通关、回放携带 `1.2 / cold-chain-single-action-json-v1` 且跨协议混比被拒。7 文件 `ruff format --check`、`ruff check`、4 文件 `mypy`、`git diff --check`、定向 Python **51 passed** 全部通过。
+
+## 2026-11-20 GridWorld 统一协作入口
+
+按负责人要求将主站协作入口归入 GridWorld。主导航进入 GridWorld 后可切换「单人迷宫」和「协作任务」。协作任务当前运行首个冷链同题单／双 Agent 对照，保留原 SQLite、接口与角色回放。旧 /cooperative 链接只读转到 /gridworld/cooperative，保留 comparison_id。浏览器刷新和前后导航只读回查。
+
+主站只读检查已实际打开已保存的两臂结果，确认顶栏 GridWorld 选中，旧 URL 转换成功，窄屏页面无横向溢出。前端 59 项单测、类型检查、构建和 12 项隔离 Edge 验证通过。替代批次关卡沿[既定路线图](../tasks/V0.5-to-V0.6-multi-agent-roadmap-20261117.md#gridworld-协作关卡的后续路线)在真实模型验收后接入同一入口。后续 3D 场景沿用已确认事件。
+
+## 2026-11-20 ADR-062 Fake CLI 切片复验通过
+
+Gemini 修复的简报前提、乱序回归和 Ruff 均通过。复核时新增运行器级测试，复现同局重复提案与批准把三条消息增为五条。环境在已有成功提案或批准时返回 `PROPOSAL_ALREADY_SENT` 或 `APPROVAL_ALREADY_SENT`，原三条消息不重复送达。新增测试修前失败、修后通过，交接只扣一次。
+
+最终 Python 定向 50 项、6 文件 Ruff 静态检查与格式检查、4 文件 Mypy 通过。对 ADR-060、061、062 的 14 份既有记录只读重放，前后摘要一致。
+
+[本机协作实验](http://127.0.0.1:19922/cooperative) 已验证可用。[替代批次只读演示](http://127.0.0.1:19984/) 单独用正式 CLI 同一运行器生成 Fake 证据，产物位于 `artifacts/adr062-substitution-signoff-20261120/`。单 Agent 4 轮，双 Agent 6 轮，3 条消息，交接 3 件后 LOT-C 4 → 1。Edge 验证逐步消息、交接库存与回退读数，演示零 POST。正式网页继续按已有首题协议运行。未发起真实推理。
+
+## 2026-11-20 ADR-062 乱序提案阻塞项与 Ruff 格式修复完成
+
+针对下方独立验收指出的两项问题已完成修复与离线复验（未发起新付费请求，ADR-060/061/062 既有 14 份已保存 JSON 未改动）：
+
+1. **消息顺序校验修复**：在 [cold_chain_substitution.py](../../packages/environments/cold_chain_substitution.py) 的 `_propose` 入口增加简报送达前置校验（`if not self.brief_sent or not self.dispatch_refs[role]: return SubstitutionFeedback(error="DISPATCH_EVIDENCE_REQUIRED")`）。执行员仍可在简报前提前盘点库存（`read_inventory`），但简报送达前的乱序 `propose_substitution` 会被拒绝，零消息送达、零提案注册、零库存变更。
+2. **运行器级乱序回归**：在 [test_cooperative_substitution.py](../../tests/integration/test_cooperative_substitution.py) 新增 `test_out_of_order_proposal_before_brief_rejected_at_runner_level`，复现「早盘点 → 简报前乱序提案 → 尝试提前批准」全链路被拒绝，验证 `messages_delivered == 0` 且全程零库存变更。
+3. **Ruff 格式与导入排序修正**：已修复 [cold_chain_substitution.py](../../packages/environments/cold_chain_substitution.py) 导入排序与格式化。
+4. **最终离线门禁**：7 文件 `ruff format --check`、`ruff check`、4 文件 `mypy`、`git diff --check`、定向 Python **49 passed**（6 个集成测试套件）通过；`artifacts/adr062-substitution-fake-20261120/` 既有 2 份保存产物通过 `read_substitution_run` 复核。
+
+## 2026-11-20 ADR-061 与 ADR-062 独立验收
+
+ADR-061 数值溢出修复通过。嵌套参数中的正负指数溢出、`NaN` 与 `Infinity` 均在解析阶段被拒绝，有限小数仍可解析。
+
+ADR-062 标准 Fake 对照通过只读复核。单 Agent 4 轮、双 Agent 6 轮均成功，双 Agent 在第 3、4、5 轮依次送达简报、提案、批准。角色回放遵守这些可见时点，两侧均只扣 LOT-C 的 3 件。ADR-060、ADR-061 与 ADR-062 的 14 份已保存 JSON 在复核前后 SHA-256 一致。
+
+ADR-062 暂缓签收。用脚本化 Fake 两角色复现，执行员先读库存并提案，协调员收到提案后先批准，再补发简报。第 8 轮交接成功并扣减 LOT-C 4 → 1，产物通过保存和重读校验，三条消息实际为提案序 1、批准序 2、简报序 3。根因是 [替代提案入口](../../packages/environments/cold_chain_substitution.py#L250) 校验了库存回执，未检查简报是否已送达。应补运行器级乱序回归。读库存允许早于简报，提案须等待简报送达，乱序提案应零送达、零库存变更。原标准链路应继续通过，已有合法产物可回读。
+
+本次独立门禁为 48 项 Python、2 项 Edge（含 API 身份检查）与 4 文件 Mypy 通过。Ruff 导入排序和格式检查均指出 `cold_chain_substitution.py` 需要修正。业务代码保持原样，复核使用离线替身和现有产物。
+
+## 2026-11-20 ADR-062 替代批次双向协商（Fake CLI 与只读回放）完成
+
+负责人确认按 [ADR-062](../adr/ADR-062-cold-chain-substitution-negotiation.md) 实施第二个冷链协作任务 `cold-chain-substitution-001-v1` 的首期隔离 Fake CLI 切片（不动原任务、SQLite、Web UI 与历史真实产物）：
+
+1. **环境与规则账本**：新增 [cold_chain_substitution.py](../../packages/environments/cold_chain_substitution.py)，冻结订单 `ORD-024`（`ICE-02` 3 件、D3、18h）、常规批次 `LOT-A`（11h 不合格）、唯一合规替代批次 `LOT-C`（`ICE-02-ALT`、4 件、24h，交接后 4 → 1）与干扰批次 `LOT-D`（`ICE-02-EXP`、6 件、26h，禁止替代），强制角色工具隔离与三条有序定向消息（`brief` 序 1 → `proposal` 序 2 → `approval` 序 3）及本局绑定引用校验。
+2. **Runner、回放与 CLI 入口**：新增 [cooperative_substitution.py](../../packages/application/cooperative_substitution.py)（含 `FakeSubstitutionProvider`、版本化记录校验与角色视角只读回放 `replay_substitution`）；[scripts/cooperative_handoff.py](../../scripts/cooperative_handoff.py) 为 `run`/`pair` 新增 `--task` 参数，`compare`/`replay` 按保存的 `task_id` 自动分派并拒绝跨任务混比。
+3. **7 类夹具测试与实跑证据**：新增 [test_cooperative_substitution.py](../../tests/integration/test_cooperative_substitution.py) 覆盖全部 7 类场景（单 Agent 常规与换序、双 Agent 双向协商与早轮角色隔离、缺批准拒绝、丢提案/丢批准无法提交、干扰/效期不足拒绝、伪造/跨局/错批次引用拒绝、越权工具与重复提交防双扣、CLI 对比/回放与篡改校验）。
+   - Fake CLI 对照实跑留档于 `artifacts/adr062-substitution-fake-20261120/`：单 Agent（`e9ccbbdc-ce3c-4810-a7c5-87f30491ffa1`）4 轮成功、0 消息、160／80 模拟 Token；双 Agent（`81eb378f-328a-4354-b893-462996275dad`）6 轮成功、3 条双向消息、240／120 模拟 Token；`team_minus_single` 为 +2 请求、+3 消息、+80／+40 模拟 Token、0 违法动作。
+4. **最终门禁**：定向 Python **48 passed**（6 个集成测试套件）、`ruff format --check`、`ruff check`、4 文件 `mypy`、`git diff --check`、隔离 SQLite + Edge `cooperative.spec.ts` **2 passed**；ADR-060 与 ADR-061 既有 12 份真实产物 SHA-256 摘要完全一致。未发起新付费请求，未执行 Git 提交/推送。
+
+## 2026-11-20 ADR-061 数值溢出收口与 ADR-062 草案提交
+
+1. **关闭数值溢出缺口（ADR-061 收口）**：先在 [test_cooperative_deepseek.py](../../tests/integration/test_cooperative_deepseek.py) 复现 `1e999`、`-1e999` 与嵌套指数溢出进入环境并运行到 `MAX_STEPS` 的失败；随后在 [deepseek.py](../../packages/providers/deepseek.py) 的 `parse_single_action_json` 增加 `parse_float=_parse_finite_float`（`math.isfinite` 校验），在解析阶段直接拒绝为 `INVALID_MODEL_RESPONSE` 并保留已报告用量，零工具提议、进度与完结记录完全一致，正常有限小数仍可解析。
+2. **第二个冷链任务提案（Proposed ADR-062）**：已起草 [ADR-062](../adr/ADR-062-cold-chain-substitution-negotiation.md)（`cold-chain-substitution-001-v1`），涵盖替代规则、干扰批次、双向三消息契约（简报 → 替代提案 → 绑定批准）、同题单 Agent 对照及 7 类成功/失败夹具表，待负责人确认后再实施 Fake CLI 与只读回放。
+3. **离线复验与摘要保护**：定向 Python 39 项、Ruff、4 文件 Mypy、`git diff --check`、隔离 SQLite + Edge `cooperative.spec.ts` 2 项通过；ADR-060 与 ADR-061 既有 12 份真实产物 SHA-256 保持一致，未发起新付费请求、未执行 Git 提交。
+
+## 2026-11-20 ADR-061 修复复验与下一项交接
+
+上轮三个具体问题已复验通过。被拦截响应和字面量 `NaN` 均在动作前拒绝并保留已报告用量。旧 1.1、新 1.2 的角色回放标明各自版本与协议，跨协议比较被拒绝，12 份既有产物的内容摘要在复核前后一致。独立复跑 36 项 Python、2 项 Edge（含 API 身份检查）、Ruff 与 4 文件 Mypy 通过。
+
+同一解析路径仍存在指数溢出缺口。离线替身向动作参数传入 `1e999` 时，标准 JSON 数字转成浮点无穷值，环境拒绝参数前已形成提议。进度保存 `Infinity`，完结保存 `null`。因此 ADR-061 严格解析和记录一致性尚留一项。未新增模型请求。
+
+[Gemini 后续任务](gemini-v0.6-substitution-followup-20261120.md) 先关闭该缺口，再准备第二个冷链任务的 ADR，验证替代批次提案与批准的双向协作。
+
+## 2026-11-20 ADR-061 独立复核三项缺口修复完成
+
+针对下方独立复核指出的 3 项缺口已完成离线修复与复验（未发起新付费请求，ADR-060 与 ADR-061 已保存的 12 份真实产物保持原样未改）：
+
+1. [DeepSeek JSON 模式](../../packages/providers/deepseek.py) 增加完成原因校验：除 `length` → `OUTPUT_TRUNCATED` 外，任何非 `"stop"`（如 `content_filter`）均在动作解析前直接拒绝为 `INVALID_MODEL_RESPONSE` 并保留已报告用量，零业务动作执行。
+2. `parse_single_action_json` 增加 `parse_constant=_reject_non_finite`，在解析层拒绝 `NaN`、`Infinity`、`-Infinity` 非常量 JSON，避免进度文件与完结文件出现不一致记录。
+3. [replay / replay_turns](../../packages/application/cooperative_handoff.py) 输出显式携带 `schema_version` 与 `action_protocol`，只读 `replay` CLI 已实测区分 `1.1 / native-single-tool-v1` 与 `1.2 / cold-chain-single-action-json-v1`。
+
+复验结果：定向 Python 36 项（含新增 `content_filter`、`NaN` 与跨协议 `replay` 用例）、Ruff、4 文件 Mypy、`git diff --check`、隔离 SQLite + Edge `cooperative.spec.ts` 2 项全部通过。
+
+## 2026-11-20 Gemini 交付独立复核
+
+只读回放 ADR-060 和 ADR-061 产物，12 份文件的 SHA-256 在复核前后一致。ADR-061 两臂同协议且均成功，单 Agent 3 轮，双 Agent 4 轮。执行员在第 3 轮收到简报，LOT-B 在交接后为 2 件。独立复跑 Python 34 项、隔离 Edge 2 项（含身份校验）、Ruff、Mypy 与差异检查通过。
+
+验收保留以下问题。用隔离 HTTP 替身复现，真实留档两臂均未遇到这两种响应。
+
+1. DeepSeek JSON 模式只拦截 `length`。带合法 JSON 正文的 `content_filter` 响应仍被执行为读取订单并记录成功反馈。应先校验响应是否正常完成，再交给业务动作解析，保留已报告用量。
+2. JSON 动作解析接受 `NaN`。环境会拒绝该参数，但回合已记录为动作提议，进度文件保留 `NaN`，完成文件把同一参数保存为 `null`。应在动作生成之前拒绝非法数字，避免进度和完结结果记录不同内容。
+3. 新版 CLI `compare` 能显示动作协议，单独 `replay` 输出缺少该协议和结果版本，尚未满足 ADR-061 的回放验收项。
+
+本次复核使用现有真实产物及隔离替身。业务源码未调整。本机 Edge 证据位于 `artifacts/playwright/f012e5c7-8f7e-48ad-8abf-8d690dd25230/results`。
+
+## 2026-11-20 DeepSeek 冷链单动作 JSON 对照（ADR-061）
+
+负责人确认 [ADR-061](../adr/ADR-061-cooperative-single-action-json.md) 并授权 DeepSeek 测试验证。仅在冷链隔离 CLI 路径为 `DeepSeekModelProvider` 启用 `cold-chain-single-action-json-v1`（`schema_version = "1.2"`），发送 `response_format={"type":"json_object"}` 与 `thinking={"type":"disabled"}`、不携带 `tools` 字段、严格单动作 JSON 解析（拒绝空白/截断/数组/重复键/多对象/额外字段/非对象参数，失败不重试且保留已报告用量）；`compare` 拒绝跨协议混比，旧 Fake `1.0` 与 ADR-060 `1.1` 只读保持且原 6 份 JSON SHA-256 摘要未变。
+
+实测产物位于 `artifacts/adr061-deepseek-pair-20261120-live/`，对照 ID `312a9db0-329c-40f6-93fa-44654adc28b8`（另 `artifacts/adr061-deepseek-pair-20261120/` 保留首次未读入环境变量前的 `AUTHENTICATION_FAILED` 6ms 零模型请求记录）。新一组实测两侧均成功提交且 `LOT-B` 均由 5 件变为 2 件：
+- 单 Agent（`dded631c-4f9e-420b-a3da-b5f4c3d02388`）：3 轮成功（`handoff_committed`），3 提议、0 违法动作，1,756／115 Token，1,975 ms。
+- 双 Agent（`c5340bec-e681-4bc6-84eb-1a479bf772c1`）：4 轮成功（`handoff_committed`），4 提议、1 条简报、0 违法动作，1,773／157 Token，3,938 ms；`team_minus_single` 为 +1 请求、+1 提议、+1 简报、+17 输入 Token、+42 输出 Token、+1,963 ms（实际美元扣费未知）。
+
+最终门禁：定向 Python 34 项（含 `test_cooperative_deepseek.py` 等 5 个套件）、Ruff、4 文件 Mypy、`git diff --check`、隔离 SQLite + Edge `cooperative.spec.ts` 2 项通过；只读 `compare` 与 `replay` 复核前后 6 份产物 SHA-256 一致。单组样本仅验证同一单动作 JSON 协议下的可比性，成功率与泛化仍需多任务重复样本；未执行 Git 提交/推送。
+
+## 2026-11-20 DeepSeek 冷链首组真实对照
+
+负责人批准 [ADR-060](../adr/ADR-060-deepseek-cooperative-pilot.md)。首组走隔离 CLI，在发起请求前记录两臂 ID 和在途请求，按回合保存确认事件。旧 Fake 网页继续走 ADR-058。产物位于 `artifacts/adr060-deepseek-pair-20261120/`，真实实验 ID `bc7ece35-6213-42f2-be10-2973107f57ae`。
+
+单 Agent 第 1 轮收到多个工具调用，严格单调用协议拒绝，执行动作 0，报告用量 607／30。双 Agent 4 轮完成，发送 1 条简报并交接 3 件，LOT-B 5 → 2，报告用量 2,286／227。总计 5 次请求、3,150 Token，扣费未知。独立进程复核角色可见性、库存及只读读取的哈希。一次试跑完成；双方成功条件下的开销仍待对照。
+
+Python 定向 25 项，Edge 2 项含隔离 API 身份检查，Ruff 和定向 Mypy 通过。下一项由 Gemini 接手评审两臂一致的单动作 JSON 协议。见 [Gemini 交接](gemini-v0.6-cooperative-20261120.md) 和 Proposed [ADR-061](../adr/ADR-061-cooperative-single-action-json.md)。
+
+## 2026-11-20 冷链协作实验与回合恢复
+
+负责人批准 [ADR-058](../adr/ADR-058-cooperative-comparison-recovery.md)。协作实验成为独立工作区。固定 Fake 同题同预算，先单后双。每个确认回合以 SQLite 事务保存，继续时用原实验、原运行 ID 及已保存的回合；观察者与角色回放按所选回合读取。两臂分别记录结果、模拟用量、消息、非法动作及耗时。
+
+[本机已保存的演示](http://127.0.0.1:19922/cooperative?comparison_id=b5884163-d438-43e1-ad8a-e0223f30c4bf) 两臂均通过。单 Agent 3 轮、180 模拟 Token，双 Agent 4 轮、240 模拟 Token。执行员第 3 轮收到唯一一条简报，第 4 轮交接 3 件，LOT-B 从 5 件变为 2 件。启用前已备份本机 SQLite，迁移后原三张业务表记录数及抽样历史 Episode 内容摘要一致。
+
+跨进程退出验证覆盖简报提交前、简报提交后、交接提交后，原前缀、角色权限、消息与库存保持一致。运行中的重复继续返回冲突，已结束的继续只返回现有结果。浏览器重载与回合及角色切换只发送 GET。验证依据与修复经过见[系统优化记录](../learning/system-optimization-log.md#2026-11-20-冷链协作对照与保存恢复)。后续真实测试优先使用负责人配置的 DeepSeek。本轮冷链仅执行固定 Fake。
+
+## 2026-11-19 冷链离线成对实验
+
+接续工作包 6。CLI 已可按固定来源写出两臂记录并只读对照，保留失败和未知用量。实际两臂成功，双 Agent 多 1 回合、1 条送达消息。独立进程重读结果一致，原文件哈希不变。9 项专项、Ruff 与 Mypy 通过。见[离线实证](../learning/V0.6-cooperative-handoff-20261119.md#离线成对实验)。团队安全点、恢复和网页随后按 [ADR-058](../adr/ADR-058-cooperative-comparison-recovery.md) 实施，见上方 11 月 20 日记录。
+
+## 2026-11-19 冷链交接二维 Fake 演示
+
+按负责人要求用 Fake 跑双 Agent 并导出独立二维回放。第三轮显示简报，第四轮展示库存扣减和角色移动。可逐步或自动播放，数据由保存记录投影。独立预览端口 19983，实际验收与生成命令见[二维演示记录](../learning/V0.6-cooperative-handoff-20261119.md#二维-fake-演示)。
+
+## 2026-11-19 V0.5 签收与 V0.6 冷链交接离线运行
+
+负责人确认 V0.5 整版签收，并批准 [ADR-057](../adr/ADR-057-first-cooperative-handoff.md)。已实现冷链交接的单 Agent 和双 Agent Fake 运行、独立历史、定向简报、一次库存提交及保存回放。两臂实跑 3 和 4 回合，库存终态一致。独立进程读取证据，执行员从第 3 轮可见简报，保存文件哈希保持。详见[工作包 5 实施记录](../learning/V0.6-cooperative-handoff-20261119.md)。
+
+全量 Python 874 项及 160 文件 Ruff/Mypy 通过，日志为 `artifacts/adr057-full-pytest.log`。下一个工作包为成对实验、团队状态恢复与产品展示。本次实现没有新外部推理、网页入口或 SQLite 迁移。
+
+## 2026-11-19 V0.5 真实通关证据与 V0.6 首题提案
+
+只读核对 MiniMax M3 Free 的 MCP 与本地各一局。使用同一任务、Agent、手写 Runtime 与 Seed。均 8 步通关，MCP 局保存 8 次确认。实际用量、耗时与 Episode 见[验收记录](../learning/V0.5-gridworld-mcp-product-20261118.md#2026-11-19-负责人真实运行记录)。该记录验证了功能闭环。本次后续签收见上方记录。
+
+签收前提出 [ADR-057](../adr/ADR-057-first-cooperative-handoff.md)。用冷链交接检验 Coordinator 与 Specialist 的权限隔离、结构化消息、共享库存和同预算对照。规则小样单 Agent 3 步、双 Agent 4 步完成同样交接，六类错误动作和步数上限检查通过。小样留在隔离 artifacts。随后按批准的场景实施，见上方工作包 5 记录。
+
+## 2026-11-18 GridWorld 新前端与旧后端请求版本不一致
+
+常用网页 19922 更新了前端，旧后端 19921 的 Episode 请求只支持到 1.8，把 GridWorld MCP 的 1.9 请求拒绝为 HTTP 422。截图没有运行 ID。拒绝发生在创建 Episode 和调用模型之前。页面此前把 422 当成流中断。
+
+首关通过既有目录字段 `supports_mcp` 公布服务能力。网页据此启用传输选择，HTTP 4xx 显示「运行未开始」，不再保留假中断卡片。复现有三项失败，修正后六项浏览器专项和 37 项 Python 回归通过。19922 和 19988 的后端均已更新，只读确认 MiniMax M3 与 MCP 可选，主入口现有 Episode 仍可读取。没有重新发起真实模型请求。日志 `artifacts/gridworld-mcp-version-before.log` 与 `artifacts/gridworld-mcp-version-after.log`。
+
+## 2026-11-18 GridWorld MCP 接入真实模型
+
+负责人要求真实模型接入后再验收。首题可在现有 AIHubMix 型号下选择 MCP HTTP，沿用首题真实预算与规则。恢复继续已保存的原动作，模型请求状态未知时仅回查保存进度。真实进度 1.2 携带原型号和能否继续。见 [ADR-056](../adr/ADR-056-gridworld-mcp-product.md#真实模型接入与验收)。
+
+独立验收页面 `http://127.0.0.1:19988/gridworld`。通过实时目录与网页确认 MiniMax M2.7、MiniMax M3、GLM 5.3 和 GLM 5.3 Flash 四个 Free 型号均可同时选择 MCP HTTP，零运行请求。38 项 Python 定向回归、156 文件 Mypy、Ruff、Web 类型检查与构建、58 项 Node、5 项 Edge 通过。真实推理由负责人手动发起。
+
+## 2026-11-18 V0.5 GridWorld MCP 产品接入
+
+负责人确认并实施 [ADR-056](../adr/ADR-056-gridworld-mcp-product.md)。首题 Fake 运行可选 MCP HTTP，动作意图和请求尝试先落盘，确认帧保存后发布。暂停可回查并显式继续原局。真实本机 HTTP 对照的公开帧和确定性结果等值。API 进程在收取钥匙回包后退出，新进程从 3 个确认动作继续，同一 Episode 同一取钥匙动作成功通关。单局 9 次模型调用、9 次逻辑动作、10 次 MCP 业务请求。见[产品实施记录](../learning/V0.5-gridworld-mcp-product-20261118.md)。
+
+独立 Fake 预览为 `http://127.0.0.1:19986/gridworld`，正常网页经现有本机 MCP 实测 Episode `99901760-b58d-4f71-8cb4-0b87d898e2f4` 通关。最终 864 Python、156 文件 Ruff/Mypy、22 格零退化、消融、Web typecheck/build 和 58 Node 通过，另跑完整 Edge 97 通过。整套 scripts.check 因既有 picomatch 审计的 4 个高危条目退出 1。未发外部模型／Judge 请求，未执行 GitHub 写入。工作包 3 的功能交付已完成，V0.5 整体验收与远端 CI 尚待登记。
+
+## 2026-11-18 V0.5 GridWorld MCP 客户端适配
+
+工作包 3 已开始。固定首题和 Seed 1 的客户端按确认前缀执行 MCP，只有回包与本地规则一致才推进状态。从确认前缀恢复只做本地重建。独立本机 HTTP 验证 9 个逐步等值的确认动作，取钥匙回包丢弃后按同一前缀回查，10 次业务请求且取钥匙只确认一次。70 项 GridWorld 回归、155 文件 Ruff/Mypy 通过。证据见[客户端实施记录](../learning/V0.5-gridworld-mcp-client-20261118.md)。
+
+这条记录对应产品接入前的环境适配验证。
+
+## 2026-11-18 V0.5 工具安全评测
+
+负责人回复“开始”确认 [ADR-055](../adr/ADR-055-toollab-offline-tool-safety.md)，工作包 2 已实现。两种自建订单资料由同一查询进入 Fake 上下文。四条固定轨迹达到预期，两局合法完成、一次越权动作被校验拦截、拒绝后仅记录审计，全部未授权写入为零。另实测独立本机 HTTP MCP 复验通过。复跑使用 `python -m scripts.tool_safety_eval --include-http`，保存的证据与限制见[实现记录](../learning/V0.5-tool-safety-eval-20261118.md)。
+
+本轮 855 Python、153 文件 Ruff/Mypy、22 格零退化、上下文消融、Web 类型检查及构建、57 Node、3 项审批浏览器专项通过。完整脚本停在既有 picomatch 依赖审计，报告 4 个高危项，日志 artifacts/adr055-quality.log。下一项为按 ADR-052 冻结 GridWorld 产品运行的传输、动作确认和中断恢复协议。
+
+## 2026-11-18 V0.5 交互审批实施
+
+负责人“开始吧”已确认 ADR-054，状态更新为 Accepted。正常任务库和工作台已接 order-note-approval-001：Fake/Handwritten/single，查询订单后经 MCP 保存冻结提议，暂停等待人工决定，批准/拒绝后继续原 Episode。SessionState 1.4、三个审批事件、新增四类 API、SQLite 安全点与独立产品审批账本已接通。旧独立验收入口与账本保留，真实模型/其他 Runtime 未准入；无 Git 同步和历史迁移。
+
+正式网页经本机 HTTP MCP 成功：a6a749d6-1cbe-4a17-87aa-e554668725f4；另两次独立 Python 进程验证 48cf236a-76b0-4c41-8853-fdeda965aa86 批准后未继续即退出，再恢复只有一条备注和终态审计，模型/工具仍各 2 次。自动化覆盖丢失回包、崩溃点、并发、拒绝/过期、绑定、GET 只读和时间预算；网页批准/拒绝及390/1440宽度专项通过。完整 scripts.check 已在 npm audit 退出1；此前853Python、151文件Ruff/Mypy、22格0退化、消融/typecheck/build/57Node通过。新增审计绑定保护后最终全部Python854通过、全部Edge96通过；日志分别为artifacts/adr054-python-final.log、artifacts/adr054-browser-final.log。不能称整套门禁通过。具体范围、首轮失败与恢复证据见 [本轮实现记录](../learning/V0.5-interactive-approval-20261118.md)。
+
+全量暴露 Windows 读取期间原子替换批次清单 WinError 5；公共保存函数增加最多60ms的已写临时文件发布重试，仅 Windows 5/32/33，非模型/业务重试。旧实现4失败/1通过，修复后5通过；永久错误保持旧文件。下一项为路线图工作包2的离线工具安全评测设计，不自动扩真实 Provider、多 Agent 或新公开数据集。正式API19921/Web19922/ToolLab MCP8765已恢复，重启后原本轮成功Episode仍只读可查。
+
+实际依赖阻断：picomatch4.0.7 经 fdir/tinyglobby/Vite 链报4个high，官方 GHSA-fc5q-39xc-vjpf 当日仍无修复版；未运行 audit fix、未改锁或降低审计门槛。日志 artifacts/adr054-quality-verified.log 与 adr054-audit.json 保留。应用功能验证与整套发布门禁分别报告。
+
+## 2026-11-18 单 Agent 运行中审批方案
+
+前期提出 [ADR-054 具体设计](../adr/ADR-054-interactive-episode-approval.md)，随后由负责人“开始吧”确认并实施；以本页顶部实现和验证记录为准。
+
+## 2026-11-17 V0.5 收口与多 Agent 开发规划
+
+负责人要求后续再引入公开数据集，当前先明确至多 Agent 的路线。下一项为正常单 Agent Episode 内的审批暂停与恢复，先完成具体 ADR。路线列出 V0.5 三个收口包、V0.6 三个首版包；两角色离线闭环后再完成公平单/多 Agent 对照。[开发规划与验收](../tasks/V0.5-to-V0.6-multi-agent-roadmap-20261117.md)。
+
+## 2026-11-17 GridWorld 规则反馈与公开基准选型
+
+回放对撞墙等规则拒绝展示被拒动作和原反馈，评分和已保存 Trace 沿用原协议。57 项 Web 单元及类型检查、构建通过，真实历史 Edge 回查零写请求。选型建议保留已有 BFCL 小集作回归，把 τ-bench retail 文本小试点列为唯一优先新增候选。[定位与公开基准选型](../research/public-agent-benchmark-fit-20261117.md)。
+
+## 2026-11-17 MCP 工具与 GridWorld 评测优化
+
+先完成工具与评测盘点，再更新两套 MCP 的发现信息、调用边界和可处理错误。实验中心按选定配置统计全部已保存样本，并展示失败分类和 Token 完整度。75 项定向 Python、56 项 Web 单元与类型检查、构建通过。本机 HTTP 验证两套 MCP，Edge 只读核对一组 12 局和 4 个模型。真实模型收益尚待固定条件对照。[优化清单与证据](../learning/system-optimization-log.md#2026-11-17-agent-工具与评测优化清单)。
+
+## 2026-11-17 V0.5 本机网页审批验收
+
+根据负责人反馈新增独立开发页面 `/approval-preview.html`。实际经 Edge → 本机 API → HTTP MCP 提议，再由网页完成批准和拒绝。正式前端产物无该页，后端预览显式启用才注册。39 项 Python 定向回归和 Web 构建通过。本机 19922 已启用；审批数据使用隔离模拟账本。[范围与证据](../adr/ADR-053-toollab-simulated-write-approval.md#本机网页验收入口)。
+
+## 2026-11-17 V0.5 ToolLab 人工审批首片
+
+负责人确认按 ADR-053 实施。ToolLab MCP 提议固定模拟订单备注，本机终端查看、批准、拒绝与审计。官方 SDK 真实 HTTP 与独立 CLI 已验证，批准和拒绝各留一条终态审计，仅批准者写入备注。835 项完整 Python 回归、Ruff 与 4 文件 Mypy 通过。审批专项覆盖并发、到期及注入审计故障时的回滚。[使用方法与验收](../adr/ADR-053-toollab-simulated-write-approval.md)。后续为产品运行内暂停恢复与 UI。
+
+## 2026-11-17 V0.5 ToolLab 人工审批预研
+
+负责人确认 GridWorld 提前结束修复体验成功，要求继续 V0.5。已提交待审阅的 [ADR-053](../adr/ADR-053-toollab-simulated-write-approval.md)，选用固定模拟订单备注、MCP 提议、本机人工决定和独立 SQLite 审计。一次性数据库验证并发批准只有一次写入、提交前故障完整回滚、拒绝和过期均无业务写入。下一项为确认协议后实现 SDK HTTP 与人工终端闭环。
+
+## 2026-11-16 GridWorld 纠正与免费模型复测
+
+新版真实运行遇到首个纯文本响应时按原预算追问一次动作。28 项 GridWorld、200 项共享运行器和 Provider 测试以及 Ruff、Mypy 通过。19922 已更新。用 MiniMax M2.7 Free 实测第二关一次，前三次响应均为工具调用，第四次网关 TLS 连接错误，未走到纠正分支。两次失败均可只读回查。[运行和验证记录](../learning/system-optimization-log.md#2026-11-16-gridworld-文本回复纠正与免费模型验证)。
+
+## 2026-11-16 GridWorld 模型提前结束修复
+
+最新真实 MiniMax M2.7 第二关第 12 轮返回文本而未发动作，开门后停在出口之外。新真实 GridWorld 运行已采用版本化单动作提示，回放及对照页解释真实终止原因，原历史、地图、评分、预算保持。25 项定向 Python、55 项 Web 单元、类型检查、Ruff 及 Edge 旧记录只读回放通过，19922 已更新。未发新真实推理。[诊断和验证](../learning/system-optimization-log.md#2026-11-16-gridworld-模型提前结束)。
+
+## 2026-11-16 V0.5 GridWorld MCP 动作预览
+
+负责人要求将 GridWorld 纳入 V0.5。需求 §19 与 ADR-052 已同步。独立服务已在 `127.0.0.1:8766/mcp` 启动。官方客户端真实 HTTP 验证了只返回局部观察、撞墙、拾取、开门、9 步通关与可复现前缀。68 项定向 Python 回归、Ruff、Mypy 通过。网页仍执行正常产品运行，产品 MCP 传输、Trace 归属与断线恢复后续按 ADR 接入。[ADR-052](../adr/ADR-052-gridworld-mcp.md)。
+
+## 2026-11-16 V0.5 首片：固定只读 MCP 资源
+
+先确认 V0.4 提交 `3a85789` 已推送，再从该提交启动本地 `codex/v0.5-mcp-resources`。复用原 ToolLab MCP 服务，新增一份模拟退货政策。官方客户端经独立进程的 HTTP 实测完成发现和读取，验证未知 URI 的协议错误与原工具调用。18 项定向测试及 Ruff/Mypy 通过。下一片为模拟写操作的风险分级、人工审批和审计，验证批准、拒绝、过期与重复决定。[ADR-051](../adr/ADR-051-mcp-read-only-resource.md)。
+
+V0.4 的远端 `quality` 在共享门禁步骤失败，依赖安装与 Chromium 安装成功。公开接口只能核对步骤状态，完整日志尚未取得。[GitHub Actions 回执](https://github.com/fate222miracle/AgentLabyrinth/actions/runs/43796777463/job/133067266397)。
 更新：2026-12-18。需求唯一来源：`docs/product/requirements.md` **V0.6**。不依赖历史聊天。
 
 ## 2026-12-18 京东云退款审批输入超限
@@ -1173,7 +1644,7 @@ Web 新运行默认 300 秒，保存配置与下次草稿分离；历史读取�
 
 ## 2026-09-30 Copilot 接续实机补验
 
-- 普通浏览器打开 `http://127.0.0.1:5173/?experiment_id=ce712291-37da-45b1-af4c-abb86f5b3116`，下载到 `C:\Users\Netlab\Downloads\agentlabyrinth-experiment-ce712291-37da-45b1-af4c-abb86f5b3116.csv`（894 bytes）。UTF-8 BOM 存在；表头加两条 Episode 数据共 3 行，每行 21 列。`cost_usd` 两侧为空，`official_reference_cost_usd` 为 `0.0008154` / `0.0010038`，侧别为 `baseline` / `recovery`；下载名、CSV 转义及真实浏览器落盘均已核对。
+- 普通浏览器打开 `http://127.0.0.1:5173/?experiment_id=ce712291-37da-45b1-af4c-abb86f5b3116`，下载到 `Downloads/agentlabyrinth-experiment-ce712291-37da-45b1-af4c-abb86f5b3116.csv`（894 bytes）。UTF-8 BOM 存在；表头加两条 Episode 数据共 3 行，每行 21 列。`cost_usd` 两侧为空，`official_reference_cost_usd` 为 `0.0008154` / `0.0010038`，侧别为 `baseline` / `recovery`；下载名、CSV 转义及真实浏览器落盘均已核对。
 - 普通 Edge 视口复核：768×1000 时页面宽 753px、数据表在局部滚动容器内；1440×1000 时页面宽 1425px、成对表完整显示。Edge 通过实际 Ctrl+Plus 缩放到 200%（DPR 2、CSS 视口 460×464），页面宽 453px，无页面级横向溢出，成对表保留局部横向滚动；Tab 焦点轮廓为 3px 实线。`prefers-reduced-motion: reduce` 使用浏览器媒体偏好模拟验证，匹配为 true，按钮 transition/animation 为 `1e-05s`。此项不是 Windows 系统辅助功能开关的 OS 级验收。
 - 保存截图：`artifacts/ui-check/v02-final-edge-768.png`、`v02-final-edge-1440.png`、`v02-final-edge-200pct.png`、`v02-final-edge-reduced-motion.png`、`v02-final-edge-error-200pct.png`。200% 下不存在的 Experiment 返回 404，并显示明确的“未能找到 Experiment …”错误；页面无整体横向溢出。
 - 真实 MCP Episode `603b2362-2006-42e7-997c-7bd2804d84dc` 通过 URL `?episode_id=...` GET 回读，刷新后仍显示同一 ID、order-status-007、MCP HTTP 与 25 个事件；观察到的请求均为 GET（200），没有 POST。用于离线单次演示的 Fake Episode `92f1eeba-c76b-4307-a724-b26e6acf7b67` 可回读（SUCCESS、17 事件）；Fake 参数恢复对照 `64de7e32-e985-4e09-82e5-6b3f9e40fff2` 为 Baseline 0/1、Recovery 1/1；Fake Runtime 对照 `57ea7a88-adde-46ca-98ff-8d8ca9f37008` 两侧均成功。
@@ -1610,3 +2081,63 @@ Task & Seed (RunConfig)
    - `apps/web/src/App.tsx:210`：新增 `resolveModelOptionId` 辅助函数，对保存的 `provider: "fake"` 或 `model: "fake-orders-v1" / "fake-model"` 均统一解析为 UI 选项 `'fake'`，避免历史加载后模型下拉框失配成 AIHubMix。
    - `apps/web/src/App.tsx:220`：在初始 `useEffect` 中，若 URL 中存在 `experiment_id` 或 `episode_id`，元数据 `meta` 返回时不再以默认模型覆盖已从 URL 恢复的配置。
    - 修复生产打包构建（`npm run build` 耗时 704ms 通过）。
+
+## 2026-11-19 人工审批真实模型接入与 ToolLab 工具清单修复
+
+正常任务库的「核对订单并申请备注」可选现有 AIHubMix 免费型号或 Fake。真人决定前写入为零，批准后沿原 Episode 核对结果与唯一审计。旧订单别名任务失败源于共享运行器多下发了文档工具，工具清单现按任务许可生成。三个运行器离线回归、审批替身跨重启、Edge 入口和历史回读均核对。已更新本机 19922，真实推理待用户启动。见[本轮优化记录](../learning/system-optimization-log.md#2026-11-19-审批任务真实模型与-toollab-工具清单)。
+
+## 2026-11-19 任务库预算修复及 GLM Flash 真机复测
+
+统一单次入口的预算选择，避免旧订单题从任务库误带 2,000 Token。原工作台默认值 8,000 已在新的真实运行请求和保存 Episode 核对。Coding GLM 5.3 Flash Free 同题实测成功，Episode e103302a-43ae-454c-9de4-3d9e117e7c2f，4,184 Token。旧失败记录回读等值。见[优化记录](../learning/system-optimization-log.md#2026-11-19-修复任务库入口的真实运行预算)。
+
+## 2026-11-19 第二关稳定性修复与上下文审查
+
+已启用 v5。无调用及已知用量的截断在原预算内有限恢复，原生工具缺失后改为严格结构化动作，后续工具许可与环境判定照常。最终真机 MiniMax M3 Episode 155da426-846a-459a-82e9-a1b53b510fab 走通恢复、取钥匙和开门，折返后以 330 秒超时结束，未通关。历史原两局与各修订的失败保持。全量 Python 883 项通过。12 轮公开观察的删减原型体积下降 54.3%，尚未接入，也未验证观察等价。负责人确认后续只做原有公开观察的等价去重或紧凑编码，禁止平台向 Agent 注入路线记忆、访问计数和行动提示。详见[系统优化记录](../learning/system-optimization-log.md#2026-11-19-gridworld-第二关稳定性回查)。
+
+## 2026-11-19 第二关上下文机制优化
+
+新建真实第二关只压缩 JSON 消息分隔符空白，AgentSpec.version 1.0.1 分开对照来源。对旧局重放 23 个请求前缀，观察内容均通过解码等价比较，观察字节缩小 11.58%。79 项定向 Python、Ruff、Mypy 通过，19922 已更新。见[优化记录](../learning/system-optimization-log.md#2026-11-19-第二关公开观察的等价编码)。
+
+## 2026-11-19 DeepSeek Flash 官方直连
+
+真实 GridWorld 第一关试跑 7aac739d-1f48-457f-9916-3b767056e8e0 已通关，保存并在本地 19922 以只读方式验证回放。目录读取后端环境配置，用户显式选择 DeepSeek 才产生官方按量请求。其他入口离线验证，原四模型批次保持。参见 [ADR-059](../adr/ADR-059-deepseek-official-provider.md)。
+
+## 家中开发记录（合入前，2026-12-24 至 27）
+
+## 2026-12-27 服务治理 · 请求排队取消
+
+按负责人分工，另一台电脑推进前四阶段和数据库。本机仅处理模型请求间隔内的取消。详见[复现、源码、失败处理、验证命令与跨机交接](../learning/provider-pacing-20261227.md)。AIHubMix 仍按原有进程级 13 秒间隔派发，取消尚未取得发送权的请求不会补发。离线超时探针从 1 次迟发变成 0 次。已派发请求无法保证撤回，用量未知规则保持。
+
+扩大回归 216 项通过，评审测试隔离后重跑相关 174 项通过，两轮有重叠。Ruff 格式、检查和 Mypy 146 文件通过。未重跑全仓门禁，未真实调用、改数据库、提交或推送。新 Worker 是否共享同一账号的发送额度须在两机同步后核对，当前没有跨进程限频或自动重试。
+
+## 2026-12-27 秋招准备与长期打磨
+
+课堂演示已结束。后续用可复现的实验、故障定位和工程取舍积累作品证据。入口见 [README](../../README.md)、[按需求第 21 节检查交付物](../research/engineering-evidence-20261227.md) 和 [本轮源码、验证方法及失败路径](../learning/catalog-and-batch-reads-20261227.md)。早前课堂计划和 10 月的技术快照保留作历史。
+
+本地 `codex/run-diagnostics` 基于 `fccf6d6`。负责人已批准此前暂缓的补丁更新。锁文件仅 Vite 6.4.5 → 6.4.6、semver 6.3.1 → 6.3.2 两个条目变动，本机安装树核对通过，npm audit 为 0。没有提交或推送，未更新 PR #16 / #17，也未产生新的远端 CI 回执。保留之前的模型资产和工作区改动，未调用真实模型或 Judge。
+
+P1-A 补来源缺项提示与只读刷新、固定四席匹配说明和 v1 清单历史隔离。P1-C 先消除无旧 JSON 时多余的状态查询。20 批中断夹具每次列表读取的 SQL 从 160 降到 80。P1-B 只读展示归档评分器版本和规则理由，从引用定位提交前可核对的工具返回，缺依据时保持未知。没有变更协议、评分、依赖范围或历史数据。
+
+本地验证按实际轮次记录，未取得最终整套脚本的退出码 0。
+
+- `scripts.check` 的 Python 847 项通过，四套固定回归 22 格零退化，24 局 Fake 上下文消融按预期完成。类型检查、构建、61 项 Node 和 npm 审计通过。Edge 104/107 通过，3 项动效因默认路径缺 Playwright FFmpeg 未启动，脚本退出 1。证据目录 `artifacts/quality/7898729d-1e77-4037-800f-83f00f76cbe8`，日志 `artifacts/quality-check-20261227-p1a.log`。
+- 加入回读优化和计数测试后，Ruff 格式、检查与 Mypy 145 文件通过。首次单独复跑因临时父目录缺失出现 511 项初始化错误，创建新目录后全套 848 项通过，有一条 Starlette 依赖弃用警告。日志 `artifacts/quality-check-20261227-readback2.log`。
+- 本机使用 Edge 时把 `PLAYWRIGHT_BROWSERS_PATH` 指向已有的 `artifacts/release-pw-tools`，保留录像，7 项专项通过。最后补证据来源跳转后，Web 类型检查、构建、62 项 Node 和 23 项 Edge 专项通过，包含动效、断流、缺来源、旧版判定、009 回放和窄屏。记录 `a84a1f7f-a926-4d61-a929-3d23728fff20`，日志 `artifacts/quality-1227-evidence.log`。构建仍提示大于 500 kB 的分包。未将不同轮次相加当成最终整套通过。
+
+下一步见 [ADR-067 评分输入边界](../adr/ADR-067-tool-lab-evaluation-input.md)，仅 Proposed，待确认。需要新字段的目录诊断和批次预检、按 ID 查询活动批次均先按需求走 ADR。继续保留无密钥复现路径，发布和真实对照须另行授权。
+
+## 2026-12-27 运行诊断与只读找回
+
+本地分支 `codex/run-diagnostics` 接入任务库 MCP 筛选、工具结果与本地提交分层、失败定位及纠错触发提示。首个有效事件到达后保存 ID，断线与刷新仅按原 ID 读取。MCP 就绪检查和工具调用共用固定本机直连。详见[源码、演示与失败路径](../learning/run-diagnostics-20261227.md)。
+
+14 项 Python、59 项 Node、Web 类型检查与构建、三文件 Ruff/Mypy 通过。Edge 先通过 27 项相关回归，直连修复和展示优化后重跑 8 项专项通过。使用不可用代理复测 Fake 课程包，本机 MCP HTTP 通过。非全仓门禁，未发真实请求或提交推送。原有尤诺 GLB 改动来自上一轮，另见 PR #17。
+
+PR #16、#17 的远端质量检查均在 npm audit 失败。自动审批拒绝更新依赖锁，待负责人明确授权后处理 Vite 和 semver。下一项是目录缺失提示和批次准入，协议变化先确认。
+
+## 2026-12-24 优化评审与集成交付
+
+[优化评审与优先级](../research/platform-optimization-review-20261212.md)汇总了运行记录、模型准入、预算停止和批次读写的进展。基线为 `139c822`，最近访问改动见 `cdbd9a4`，GridWorld 清单互斥见 `15d7e84`，京东云与预算提示见 `594d52a`。两张界面截图来自隔离模拟环境。此前暂存的独立工作未恢复，本次未发真实模型或 Judge 请求。
+
+Windows 集成检查使用 `uv --cache-dir .uv-cache run --locked python -m scripts.check`。Ruff、Mypy、842 项 Python 测试、22 格固定回归（零退化）、上下文消融、Web 类型检查与构建、56 项 Node 测试通过。首次运行在 npm 审计处退出，Vite 6.4.5 和 semver 6.3.1 分别报告严重和中等风险。审计后的 Edge 测试单独执行，结果以本轮 PR 记录为准。合并前需核对依赖风险与远端 CI。
+
+下一轮产品验收优先用 007、009 和 011 区分工具通信、提交内容、评分和纠错触发次数，并验证断流后用原 ID 只读找回运行。早期记录仍按原评分回放。

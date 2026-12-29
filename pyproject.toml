@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "pydantic>=2.10,<3",
     "fastapi>=0.115,<1",
+    "httpx>=0.28,<1",
     "uvicorn>=0.34,<1",
     "langgraph>=1.2,<2",
     "mcp==2.2.0",
@@ -14,8 +15,14 @@ dependencies = [
     "alembic>=1.13,<2",
 ]
 
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2,<4"]
+worker = [
+    "redis>=5.2,<6",
+]
+
 [dependency-groups]
-dev = ["pytest>=9.0.3,<10", "ruff>=0.9,<1", "mypy>=1.14,<2", "httpx>=0.28,<1"]
+dev = ["pytest>=9.0.3,<10", "ruff>=0.9,<1", "mypy>=1.14,<2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

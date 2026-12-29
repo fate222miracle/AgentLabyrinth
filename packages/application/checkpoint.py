@@ -19,12 +19,13 @@ from packages.application.trace import (
 )
 from packages.domain.models import AgentSpec, EpisodeArtifact, RunConfig, TaskSpec, TraceEvent
 from packages.domain.ports import AgentRuntime, Environment, Evaluator
-from packages.runtime.session import SessionState
+from packages.runtime.session import CheckpointFailure, SessionState
 
 CHECKPOINT_ENVIRONMENTS = frozenset(
     {
         "tool-lab-m0-v1",
         "tool-lab-mcp-v1",
+        "tool-lab-approval-v1",
         "bfcl-adapted-single-call-v1",
         "gridworld-key-door-v1",
     }
@@ -45,8 +46,7 @@ class EpisodeCheckpoint(BaseModel):
     events: tuple[TraceEvent, ...]
     session: SessionState
 
-    def validated_recorder(self) -> JsonTraceRecorder:
-        """Reject modified provenance or a broken Trace before restoring tools."""
+    def _validate_metadata(self) -> None:
         if self.run_config.environment_version not in CHECKPOINT_ENVIRONMENTS:
             raise ValueError("Checkpoint environment is unsupported")
         expected = {
@@ -58,6 +58,15 @@ class EpisodeCheckpoint(BaseModel):
             raise ValueError("Checkpoint provenance mismatch")
         if not self.events or self.events[-1].step_index != self.session.budget.step_count:
             raise ValueError("Checkpoint Trace and budget mismatch")
+
+    def validate_integrity(self) -> None:
+        """Check a safety point without rebuilding a live recorder."""
+        self._validate_metadata()
+        JsonTraceRecorder.validate_history(self.episode_id, self.events)
+
+    def validated_recorder(self) -> JsonTraceRecorder:
+        """Restore a recorder with its own independent copy of the checked events."""
+        self._validate_metadata()
         return JsonTraceRecorder(self.run_config, self.episode_id, self.events)
 
 
@@ -108,7 +117,7 @@ def build_checkpoint(
         events=recorder.events,
         session=state,
     )
-    checkpoint.validated_recorder()
+    checkpoint.validate_integrity()
     return checkpoint
 
 
@@ -137,7 +146,7 @@ class CheckpointStore:
 
     def save_checkpoint(self, checkpoint: EpisodeCheckpoint) -> None:
         """Persist one already validated safety point."""
-        checkpoint.validated_recorder()
+        checkpoint.validate_integrity()
         safe = sanitize(checkpoint.model_dump(mode="json"))
         serialized = json.dumps(safe, ensure_ascii=False, indent=2) + "\n"
         EpisodeCheckpoint.model_validate_json(serialized)
@@ -151,7 +160,7 @@ class CheckpointStore:
         )
         if checkpoint.episode_id != episode_id:
             raise ValueError("Foreign episode checkpoint")
-        checkpoint.validated_recorder()
+        checkpoint.validate_integrity()
         return checkpoint
 
     def load_checkpoint(self, episode_id: UUID) -> EpisodeCheckpoint:
@@ -188,8 +197,25 @@ async def run_checkpointed_episode(
     """Run one supported episode with durable safe points and a final artifact."""
     if config.environment_version not in CHECKPOINT_ENVIRONMENTS:
         raise ValueError("Checkpoint environment is unsupported")
-    recorder = JsonTraceRecorder(config, episode_id=episode_id, on_event=on_event)
+    durable_events = config.tool_transport == "mcp" and on_event is not None
+    recorder = JsonTraceRecorder(
+        config, episode_id=episode_id, on_event=None if durable_events else on_event
+    )
+    published = 0
+
+    def publish_saved() -> None:
+        nonlocal published
+        if durable_events and on_event is not None:
+            for event in recorder.events_since(published):
+                on_event(event)
+                published += 1
+
     active_store = store or CheckpointStore(artifacts_dir / "checkpoints")
+
+    def save(state: SessionState) -> None:
+        active_store.save(state, agent, task, config, recorder, fake_scenario)
+        publish_saved()
+
     artifact = await run_episode(
         agent,
         task,
@@ -198,11 +224,15 @@ async def run_checkpointed_episode(
         environment,
         evaluator,
         recorder=recorder,
-        save_checkpoint=lambda state: active_store.save(
-            state, agent, task, config, recorder, fake_scenario
-        ),
+        save_checkpoint=save,
     )
-    active_store.save_completed(artifact, fake_scenario=fake_scenario)
+    try:
+        active_store.save_completed(artifact, fake_scenario=fake_scenario)
+    except Exception as exc:
+        if config.tool_transport == "mcp":
+            raise CheckpointFailure("Could not persist completed GridWorld MCP episode") from exc
+        raise
+    publish_saved()
     return artifact
 
 

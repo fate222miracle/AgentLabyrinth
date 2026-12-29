@@ -1,17 +1,20 @@
+import { CooperativeComparison } from './CooperativeComparison';
 import { ProductNavigation } from './ProductNavigation';
+import { InteractiveEpisode } from './InteractiveEpisode';
 import { TaskLibrary } from './TaskLibrary';
 import { RunRecords } from './RunRecords';
-import { areaFor, canonicalLocation, routeParams, sectionFor, workspaceFor, type WorkspaceArea, type EpisodeSection } from './workspaceNavigation';
+import { areaFor, canonicalLocation, cooperativePath, harborPath, windpostPath, routeParams, sectionFor, workspaceFor, type WorkspaceArea, type EpisodeSection } from './workspaceNavigation';
 import { taskDescription, taskTitle, taskCategoryLabels } from './taskPresentation';
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { explainFailure, changedStateFields, groupTraceByStep, keyFields, toolFeedbackFields, stepOutcome, stepTitle } from './traceSteps';
+import { explainFailure, changedStateFields, groupTraceByStep, isUnrecoveredToolFailure, keyFields, toolFeedbackFields, stepOutcome, stepTitle } from './traceSteps';
 import { ReadableFields, fieldLabels } from './ReadableFields';
 import { McpFlowReplay } from './McpFlowReplay';
+import { FogHarborReplay, FogHarborRunRecord, fogHarborAvailable } from './FogHarborReplay';
 import { GridWorldMap } from './GridWorldMap';
 import { GridWorldComparison } from './GridWorldComparison';
 import { recentVisits, summarizeEpisode, type EpisodeHistorySummary, type ExperimentDashboardItem } from './historySummary';
 import { ExperimentDashboard } from './ExperimentDashboard';
-import { readEpisodeStream } from './streamEpisode';
+import { GridWorldMcpInterrupted, readEpisodeStream } from './streamEpisode';
 import { RequestGeneration } from './requestGeneration';
 import { useContentMotion } from './useContentMotion';
 import { HistoryReader } from './HistoryReader';
@@ -25,10 +28,17 @@ import { PlanningPairReview } from './PlanningPairReview';
 import { ReflectionPairReview } from './ReflectionPairReview';
 import { ExperimentProgressReader } from './ExperimentProgressReader';
 import { ContextSettings, contextInput, contextLabel, type ContextChoice } from './ContextSettings';
-import { metaSchema, dashboardSchema, resumableIdsSchema,
+import { metaSchema, dashboardSchema, resumableIdsSchema, gridWorldExecutionSchema, requireIdentity,
   type TaskOption, type MetaResponse, type TraceEvent, type EpisodeArtifact,
   type PairComparison, type ExperimentArtifact, type ExperimentJobState } from './apiContracts';
 import { readApi, readEpisode, readExperiment, readJob, requireOk } from './apiClient';
+
+const DEFAULT_SINGLE_TOKEN_BUDGET = 8000;
+
+function singleTokenBudgetDefault(task?: TaskOption): number {
+  return task?.category === 'evidence_chain' || task?.suite === 'gridworld'
+    ? task.token_budget : DEFAULT_SINGLE_TOKEN_BUDGET;
+}
 
 const gridworldRealBudget = { total: '160,000', perCall: 2048 };
 const gridworldRealGalleryDefaults = { taskId: 'key-door-002-v1', maxSteps: 24, seconds: 330 };
@@ -151,6 +161,7 @@ const EVENT_TYPE_LABELS: Record<string, string> = {
   TOOL_CALL_PROPOSED: '提议工具调用',
   TOOL_CALL_VALIDATED: '校验工具调用',
   TOOL_STARTED: '开始执行工具',
+  GRIDWORLD_MCP_ATTEMPT: 'MCP 动作确认请求',
   TOOL_SUCCEEDED: '工具执行成功',
   TOOL_FAILED: '工具执行失败',
   ENVIRONMENT_UPDATED: '环境状态更新',
@@ -232,8 +243,26 @@ async function copyTextToClipboard(value: string, label: string): Promise<string
   }
 }
 
+function readRecentList(key: string, fallback: string[] = []): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return fallback;
+  }
+}
+
+// A history entry belongs to one run in one tab. An empty ID means no trace arrived.
+function pendingEpisode(): string | undefined {
+  const id: unknown = window.history.state?.pendingEpisode;
+  return typeof id === 'string' && (id === '' || /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))
+    ? id : undefined;
+}
+
 export default function App() {
+  const pendingId = pendingEpisode();
   const [workspace, setWorkspace] = useState(() => workspaceFor(new URL(window.location.href)));
+  const [harborId, setHarborId] = useState(() => routeParams(new URL(window.location.href)).get('harbor_run'));
   const [episodeSection, setEpisodeSection] = useState<EpisodeSection>(() => sectionFor(new URL(window.location.href)));
   const [activeTab, setActiveTab] = useState<'single' | 'experiment'>(() => areaFor(workspace) === 'experiments' ? 'experiment' : 'single');
   const [meta, setMeta] = useState<MetaResponse | null>(null);
@@ -241,15 +270,19 @@ export default function App() {
   const [metadataError, setMetadataError] = useState<string | null>(null);
 
   // Single Episode states
-  const isGridWorldWorkspace = areaFor(workspace) === 'gridworld';
+  const isGridWorldWorkspace = workspace === 'gridworld' || workspace === 'gridworld-episode';
   const [workbenchModel, setSelectedModel] = useState<string>('');
   const [workbenchScenario, setSelectedScenario] = useState<string>('success');
   const [singleFaultProfile, setSingleFaultProfile] = useState<string>('none');
+  const [interactiveId, setInteractiveId] = useState<string | null>(() => new URL(window.location.href).searchParams.get('interactive_id'));
   const [workbenchTask, setSelectedSingleTask] = useState<string>('');
   const [workbenchSuite, setSelectedSuite] = useState<Exclude<TaskOption['suite'], 'gridworld'>>('tool_lab_core');
+  const [tutorialLab, setTutorialLab] = useState(false);
+  const [pendingTutorial, setPendingTutorial] = useState<string | null>(null);
   const [gridworldModel, setGridworldModel] = useState('');
   const [gridworldTask, setGridworldTask] = useState('');
   const [gridworldScenario, setGridworldScenario] = useState('success');
+  const [gridworldTransport, setGridworldTransport] = useState<'local' | 'mcp'>('local');
   const selectedSuite = isGridWorldWorkspace ? 'gridworld' : workbenchSuite;
   const selectedScenario = isGridWorldWorkspace ? gridworldScenario : workbenchScenario;
   const selectedModel = isGridWorldWorkspace
@@ -264,8 +297,9 @@ export default function App() {
   const [artifact, setArtifact] = useState<EpisodeArtifact | null>(null);
   const [singleConfigOpen, setSingleConfigOpen] = useState(false);
   const [liveRun, setLiveRun] = useState<{
-    events: TraceEvent[]; episodeId: string | null; model: string; provider?: string;
+    events: TraceEvent[]; episodeId: string | null; model: string; provider?: string; faultProfile?: string;
     environmentVersion: string; status: 'running' | 'interrupted' | 'completed';
+    tutorialRequest?: string; gridworldMcp?: boolean; canContinue?: boolean; resumeBlocked?: boolean;
   } | null>(null);
   const [recentEpisodeIds, setRecentEpisodeIds] = useState<string[]>([]);
   const [episodeHistorySummaries, setEpisodeHistorySummaries] = useState<
@@ -323,7 +357,7 @@ export default function App() {
   const [expTokenBudget, setExpTokenBudget] = useState<number | null>(8000);
   const [expReferenceBudget, setExpReferenceBudget] = useState<string>('');
   const [expGlobalTokenBudget, setExpGlobalTokenBudget] = useState<string>('16000');
-  const [singleTokenBudget, setSingleTokenBudget] = useState<number | null>(8000);
+  const [singleTokenBudget, setSingleTokenBudget] = useState<number | null>(DEFAULT_SINGLE_TOKEN_BUDGET);
   const [executionSeconds, setExecutionSeconds] = useState(300);
   const [expExecutionSeconds, setExpExecutionSeconds] = useState(300);
   const [loadingActivity, setLoadingActivity] = useState<'run' | 'history'>('run');
@@ -384,13 +418,15 @@ export default function App() {
   const commitLocation = (input: URL, replace = false) => {
     const url = canonicalLocation(input);
     const nextWorkspace = workspaceFor(url);
+    setInteractiveId(url.searchParams.get('interactive_id'));
     setWorkspace(nextWorkspace);
+    setHarborId(routeParams(url).get('harbor_run'));
     setEpisodeSection(sectionFor(url));
     setActiveTab(areaFor(nextWorkspace) === 'experiments' ? 'experiment' : 'single');
     window.history[replace ? 'replaceState' : 'pushState']({}, '', url.toString());
   };
 
-  const navigateWorkspace = (area: WorkspaceArea | 'experiment-new') => {
+  const navigateWorkspace = (area: WorkspaceArea | 'experiment-new' | 'cooperative' | 'harbor' | 'windpost', harborRunId?: string) => {
     if (isLoading && loadingActivity === 'run' && !activeJobId) return;
     pageRequests.current.begin();
     if (loadingActivity === 'history') finishLoading();
@@ -398,9 +434,11 @@ export default function App() {
     setSingleConfigOpen(false);
     setReplayPlaying(false);
     const url = new URL(window.location.origin);
-    if (area === 'workbench' || area === 'gridworld') {
-      url.pathname = area === 'gridworld' ? '/gridworld' : '/workbench';
+    if (area === 'workbench' || area === 'gridworld' || area === 'cooperative' || area === 'harbor' || area === 'windpost') {
+      url.pathname = { workbench: '/workbench', gridworld: '/gridworld', cooperative: cooperativePath,
+        harbor: harborPath, windpost: windpostPath }[area];
       if (area === 'workbench') url.searchParams.set('mode', 'single');
+      if (area === 'harbor' && harborRunId) url.searchParams.set('harbor_run', harborRunId);
       setArtifact(null);
       setLiveRun(null);
     } else if (area !== 'experiment-new') url.searchParams.set('page', area);
@@ -422,7 +460,7 @@ export default function App() {
     setSelectedSingleTask(task.id);
     setSingleTaskQuery('');
     setMaxSteps(task.max_steps);
-    setSingleTokenBudget(task.token_budget);
+    setSingleTokenBudget(singleTokenBudgetDefault(task));
     setSingleToolTransport('local');
     setSingleFaultProfile('none');
     setSingleConfigOpen(false);
@@ -543,8 +581,17 @@ export default function App() {
     setMetadataLoading(true);
     setMetadataError(null);
     try {
-      const data = await readApi(await fetch('/api/v1/meta'), metaSchema);
+      const response = await fetch('/api/v1/meta');
+      const data = await readApi(response, metaSchema);
       if (!metadataRequests.current.isCurrent(metadataRequestId)) return;
+      const lab = response.headers.get('X-Tutorial-Reconnect') === '1';
+      setTutorialLab(lab);
+      if (lab) {
+        try {
+          const saved = localStorage.getItem('al_pending_tutorial');
+          if (saved && /^[a-f0-9-]{36}$/i.test(saved)) setPendingTutorial(saved);
+        } catch { /* Reconnect remains available in this tab. */ }
+      }
       setMeta(data);
       const initialModel = data.models.find(model => model.provider === 'fake')?.id ?? '';
       setSelectedModel((current) => !initializeDefaults && data.models.some((model) => model.id === current) ? current : initialModel);
@@ -576,7 +623,15 @@ export default function App() {
 
   // 1. Fetch Metadata and parse initial query parameters
   useEffect(() => {
-    const params = routeParams(new URL(window.location.href));
+    const readLocation = () => {
+      const url = new URL(window.location.href);
+      const current = workspaceFor(url);
+      if (current !== 'cooperative' && current !== 'harbor' && current !== 'windpost') return url;
+      const canonical = canonicalLocation(url);
+      if (canonical.href !== url.href) window.history.replaceState(window.history.state, '', canonical);
+      return canonical;
+    };
+    const params = routeParams(readLocation());
     const expId = params.get('experiment_id');
     const epId = params.get('episode_id');
     const jobId = params.get('experiment_job_id');
@@ -596,17 +651,9 @@ export default function App() {
       .catch(() => { setResumableJobIds([]); setRecoveryListError(true); });
     refreshExperimentDashboard();
 
-    const readList = (key: string): string[] => {
-      try {
-        const value: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
-        return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
-      } catch {
-        return [];
-      }
-    };
-    const syncVisits = () => setRecentEpisodeIds(recentVisits(readList('al_recent_episodes')));
+    const syncVisits = () => setRecentEpisodeIds(recentVisits(readRecentList('al_recent_episodes')));
     syncVisits();
-    setRecentExpIds(readList('al_recent_experiments').slice(0, 5));
+    setRecentExpIds(readRecentList('al_recent_experiments').slice(0, 5));
     const handleStorage = (event: StorageEvent) => {
       if (event.key === 'al_recent_episodes' || event.key === null) syncVisits();
     };
@@ -621,16 +668,20 @@ export default function App() {
     } else if (epId) {
       setActiveTab('single');
       loadEpisodeById(epId, false);
+    } else if (pendingId) {
+      void loadEpisodeById(pendingId, false, []);
     } else if (params.get('mode') === 'single') {
       setActiveTab('single');
     }
 
     const handlePopState = () => {
-      const nextUrl = new URL(window.location.href);
+      const nextUrl = readLocation();
       setWorkspace(workspaceFor(nextUrl));
+      setInteractiveId(nextUrl.searchParams.get('interactive_id'));
       setEpisodeSection(sectionFor(nextUrl));
       setSingleConfigOpen(false);
       const next = routeParams(nextUrl);
+      setHarborId(next.get('harbor_run'));
       const nextExpId = next.get('experiment_id');
       const nextEpId = next.get('episode_id');
       const nextJobId = next.get('experiment_job_id');
@@ -657,6 +708,8 @@ export default function App() {
         setLiveRun(null);
         setErrorMsg(null);
         finishLoading();
+        const pending = pendingEpisode();
+        if (pending) void loadEpisodeById(pending, false, []);
       }
     };
     window.addEventListener('popstate', handlePopState);
@@ -705,15 +758,13 @@ export default function App() {
   }, [activeTab]);
 
   const addRecentEpisodeId = (id: string) => {
-    setRecentEpisodeIds((prev) => {
-      const next = recentVisits([id, ...prev]);
-      try {
-        localStorage.setItem('al_recent_episodes', JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    const next = recentVisits([id, ...readRecentList('al_recent_episodes', recentEpisodeIds)]);
+    try {
+      localStorage.setItem('al_recent_episodes', JSON.stringify(next));
+    } catch {
+      // Keep visits in this tab if browser storage is unavailable.
+    }
+    setRecentEpisodeIds(next);
   };
 
   const addRecentExpId = (id: string) => {
@@ -728,18 +779,26 @@ export default function App() {
     });
   };
 
+  const readGridWorldExecution = async (id: string) => {
+    const response = await fetch(`/api/v1/episodes/${encodeURIComponent(id)}/execution`);
+    const view = await readApi(response, gridWorldExecutionSchema);
+    requireIdentity(view.episode_id, id);
+    return view;
+  };
+
   // Load an existing episode by ID
-  const loadEpisodeById = async (id: string, updateUrl = true) => {
+  const loadEpisodeById = async (id: string, updateUrl = true, pendingPrefix?: readonly TraceEvent[]) => {
     if (!id || id.trim().length === 0) return;
+    const checking = pendingPrefix !== undefined;
     setActiveTab('single');
     setSingleConfigOpen(false);
     setActiveJobId(null);
     const requestId = pageRequests.current.begin();
-    setLiveRun(null);
+    if (!pendingPrefix) setLiveRun(null);
     beginLoading('正在读取历史 Episode。', 'history');
     setErrorMsg(null);
     setArtifact(null);
-    if (updateUrl) {
+    if (updateUrl && !checking) {
       const url = new URL(window.location.href);
       url.searchParams.set('episode_id', id.trim());
       url.searchParams.delete('mode');
@@ -748,14 +807,44 @@ export default function App() {
       commitLocation(url);
     }
     try {
-      const res = await fetch(`/api/v1/episodes/${encodeURIComponent(id.trim())}`);
+      const res = await fetch(`/api/v1/episodes/${encodeURIComponent(id.trim())}`, { cache: 'no-store' });
+      if (res.status === 404 && pendingPrefix) {
+        throw new Error('暂未查到已保存的结果，后台状态未知。请稍后再查询。');
+      }
+      if (res.status === 404 && areaFor(workspaceFor(new URL(window.location.href))) === 'gridworld') {
+        const view = await readGridWorldExecution(id.trim());
+        if (!pageRequests.current.isCurrent(requestId)) return;
+        if (view.artifact) {
+          setArtifact(view.artifact);
+          addRecentEpisodeId(view.episode_id);
+        } else {
+          const real = view.schema_version === '1.2' ? view : null;
+          const interrupted = view.status === 'interrupted';
+          setLiveRun({ events: view.events, episodeId: view.episode_id, model: real?.model ?? 'gridworld-fake-v1',
+            provider: real?.provider ?? 'fake', environmentVersion: 'gridworld-key-door-v1', status: view.status,
+            gridworldMcp: true, canContinue: real?.can_resume ?? interrupted,
+            resumeBlocked: real !== null && interrupted && !real.can_resume });
+        }
+        return;
+      }
       const data = await readEpisode(res, id);
       if (!pageRequests.current.isCurrent(requestId)) return;
+      if (pendingPrefix) {
+        if (pendingPrefix.some((event, i) => data.artifact.events[i]?.event_id !== event.event_id)) {
+          throw new Error('保存结果与已收到的事件不一致，请核对运行 ID。');
+        }
+        setLiveRun(null);
+      }
+      if (data.artifact.task.name === 'order-note-approval-001') {
+        const interactiveUrl = new URL('/workbench?mode=single', window.location.origin);
+        interactiveUrl.searchParams.set('interactive_id', id.trim());
+        commitLocation(interactiveUrl, true);
+      }
       setArtifact(data.artifact);
       addRecentEpisodeId(id.trim());
       const url = new URL(window.location.href);
       const isGridWorldEpisode = data.artifact.run_config.environment_version === 'gridworld-key-door-v1';
-      if ((areaFor(workspaceFor(url)) === 'gridworld') !== isGridWorldEpisode) {
+      if (pendingPrefix || (areaFor(workspaceFor(url)) === 'gridworld') !== isGridWorldEpisode) {
         url.pathname = isGridWorldEpisode ? '/gridworld' : '/runs';
         url.searchParams.set('episode_id', id.trim());
         commitLocation(url, true);
@@ -764,7 +853,7 @@ export default function App() {
     } catch (err: unknown) {
       if (!pageRequests.current.isCurrent(requestId)) return;
       const message = err instanceof Error ? err.message : '加载失败';
-      setErrorMsg(message);
+      setErrorMsg(checking ? `运行 ${id} 的结果待核对。可稍后在运行记录中再查，未重新执行任务。 ${message}` : message);
     } finally {
       if (pageRequests.current.isCurrent(requestId)) finishLoading();
     }
@@ -804,12 +893,21 @@ export default function App() {
     }
   };
 
-  // Execute single episode
-  const handleRunEpisode = async () => {
+  const rememberTutorial = (id: string, finished = false) => {
+    setPendingTutorial(current => finished ? (current === id ? null : current) : id);
+    try {
+      if (!finished) localStorage.setItem('al_pending_tutorial', id);
+      else if (localStorage.getItem('al_pending_tutorial') === id) localStorage.removeItem('al_pending_tutorial');
+    } catch { /* Storage may be disabled. Keep the in-memory link. */ }
+  };
+
+  const handleRunEpisode = async (reconnect?: string) => {
+    if (reconnect && (!tutorialLab || reconnect !== pendingTutorial)) return;
+    const prefix = reconnect && liveRun?.tutorialRequest === reconnect ? liveRun.events : [];
     setSingleConfigOpen(false);
     setEpisodeSection('process');
     const requestId = pageRequests.current.begin();
-    beginLoading('正在运行，Trace 节点会随事件出现。');
+    beginLoading(reconnect ? '正在补齐本局事件。' : '正在运行，Trace 节点会随事件出现。');
     setErrorMsg(null);
     setArtifact(null);
     const runningUrl = new URL(window.location.href);
@@ -819,8 +917,16 @@ export default function App() {
     runningUrl.searchParams.delete('section');
     runningUrl.searchParams.delete('episode_id');
     runningUrl.searchParams.delete('experiment_id');
-    commitLocation(runningUrl);
-    setLiveRun({ events: [], episodeId: null, model: selectedModel, provider: currentSingleModelMeta?.provider,
+    commitLocation(runningUrl, Boolean(reconnect));
+    const usingGridWorldMcp = !reconnect && selectedSuite === 'gridworld' && gridworldUsesMcp;
+    const tutorialRequest = reconnect ?? (tutorialLab && selectedSuite === 'gridworld'
+      && selectedSingleTask === 'key-door-001-v1' && selectedScenario === 'success'
+      && currentSingleModelMeta?.provider === 'fake' && !usingGridWorldMcp ? crypto.randomUUID() : undefined);
+    const streamRequestId = tutorialRequest ?? (usingGridWorldMcp ? crypto.randomUUID() : undefined);
+    setLiveRun({ events: prefix, episodeId: prefix[0]?.episode_id ?? null, tutorialRequest,
+      model: reconnect ? 'gridworld-fake-v1' : selectedModel,
+      provider: reconnect ? 'fake' : currentSingleModelMeta?.provider,
+      gridworldMcp: usingGridWorldMcp,
       environmentVersion: selectedSuite === 'gridworld' ? 'gridworld-key-door-v1'
         : selectedSuite !== 'tool_lab_core' ? 'bfcl-adapted-single-call-v1'
         : selectedSingleTaskMeta?.supports_mcp && singleToolTransport === 'mcp' ? 'tool-lab-mcp-v1' : 'tool-lab-m0-v1',
@@ -830,12 +936,14 @@ export default function App() {
       tracePanelRef.current?.focus({ preventScroll: true });
       tracePanelRef.current?.scrollIntoView({ block: 'start' });
     });
+    let startRejected = false;
     try {
       const currentModelObj = meta?.models.find((m) => m.id === selectedModel);
       const isFake = selectedModel === 'fake' || currentModelObj?.provider === 'fake';
 
       const payload = selectedSuite === 'gridworld' ? {
-        schema_version: '1.3',
+        schema_version: usingGridWorldMcp ? '1.9' : '1.3',
+        ...(streamRequestId && { request_id: streamRequestId }),
         provider: isFake ? 'fake' : currentModelObj?.provider ?? 'aihubmix',
         model: isFake ? 'fake-model' : selectedModel,
         scenario: isFake ? selectedScenario : null,
@@ -846,7 +954,7 @@ export default function App() {
         token_budget: isFake ? gridworldTaskMeta?.token_budget ?? 16000 : null,
         runtime_backend: 'handwritten',
         runtime_strategy: 'handwritten',
-        tool_transport: 'local',
+        tool_transport: usingGridWorldMcp ? 'mcp' : 'local',
         fault_profile: 'none',
       } : {
         schema_version: singleReflection && selectedSingleTaskMeta?.supports_reflection
@@ -879,26 +987,51 @@ export default function App() {
           : 'none',
       };
 
-      const res = await fetch('/api/v1/episodes/stream', {
+      if (tutorialRequest && !reconnect) rememberTutorial(tutorialRequest);
+      if (!streamRequestId) window.history.replaceState({ pendingEpisode: '' }, '');
+      const res = reconnect ? await fetch(
+        `/api/v1/gridworld/requests/${reconnect}/stream?after=${prefix.length}`, { cache: 'no-store' },
+      ) : await fetch('/api/v1/episodes/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
 
+      if (reconnect && res.status === 404) throw new Error('没有查到这局的登记，请核对实验服务。未重新提交。');
+      startRejected = !reconnect && res.status >= 400 && res.status < 500;
+      if (res.status === 422) {
+        throw new Error('当前配置未通过校验，请刷新页面后核对任务、模型和执行方式。');
+      }
       await requireOk(res);
+      let receivedId = false;
       const data = await readEpisodeStream(res, (event) => {
         if (!pageRequests.current.isCurrent(requestId)) return;
+        if (!receivedId) {
+          // The first validated event supplies a lookup key, not proof of completion.
+          addRecentEpisodeId(event.episode_id);
+          receivedId = true;
+        }
         setLiveRun((current) => current ? { ...current, episodeId: event.episode_id,
+          faultProfile: payload.fault_profile,
           events: [...current.events, event] } : current);
-      });
+        if (!streamRequestId && pendingEpisode() === '') {
+          window.history.replaceState({ pendingEpisode: event.episode_id }, '');
+        }
+        if (usingGridWorldMcp && event.event_type === 'EPISODE_STARTED') {
+          const savedUrl = new URL(window.location.href);
+          savedUrl.searchParams.set('episode_id', event.episode_id);
+          commitLocation(savedUrl, true);
+        }
+      }, streamRequestId, prefix);
       if (!pageRequests.current.isCurrent(requestId)) return;
+      if (tutorialRequest) rememberTutorial(tutorialRequest, true);
       const newArtifact = data.artifact;
       setArtifact(newArtifact);
       setLiveRun((current) => current ? { ...current, events: newArtifact.events,
         model: newArtifact.agent.model.model, provider: newArtifact.agent.model.provider,
         environmentVersion: newArtifact.run_config.environment_version ?? current.environmentVersion,
         episodeId: newArtifact.episode.episode_id, status: 'completed' } : current);
-      addRecentEpisodeId(newArtifact.episode.episode_id);
+      if (!receivedId) addRecentEpisodeId(newArtifact.episode.episode_id);
 
       const url = new URL(window.location.href);
       url.searchParams.set('episode_id', newArtifact.episode.episode_id);
@@ -908,8 +1041,17 @@ export default function App() {
     } catch (err: unknown) {
       if (!pageRequests.current.isCurrent(requestId)) return;
       const message = err instanceof Error ? err.message : '运行失败';
-      setErrorMsg(message);
-      setLiveRun((current) => current ? { ...current, status: 'interrupted' } : current);
+      if (startRejected) {
+        if (!streamRequestId) window.history.replaceState({}, '');
+        if (tutorialRequest) rememberTutorial(tutorialRequest, true);
+        setLiveRun(null);
+        setErrorMsg('运行未开始。' + message);
+        return;
+      }
+      const interruption = err instanceof GridWorldMcpInterrupted;
+      setErrorMsg(interruption ? null : message);
+      setLiveRun((current) => current ? { ...current, status: 'interrupted',
+        canContinue: interruption } : current);
       fetch('/api/v1/episodes/resumable')
         .then((res) => readApi(res, resumableIdsSchema))
         .then((ids: string[]) => setResumableEpisodeIds(ids))
@@ -921,7 +1063,8 @@ export default function App() {
 
   const handleResumeEpisode = async (id: string) => {
     const requestId = pageRequests.current.begin();
-    setLiveRun(null);
+    const continuingMcp = liveRun?.gridworldMcp === true && liveRun.episodeId === id;
+    if (!continuingMcp) setLiveRun(null);
     beginLoading('正在从最近存档恢复 Episode。');
     setErrorMsg(null);
     try {
@@ -931,6 +1074,8 @@ export default function App() {
       const data = await readEpisode(res, id);
       if (!pageRequests.current.isCurrent(requestId)) return;
       setArtifact(data.artifact);
+      setLiveRun(current => continuingMcp && current ? { ...current, events: data.artifact.events,
+        status: 'completed', canContinue: false } : null);
       setResumableEpisodeIds((previous) => previous.filter((item) => item !== id));
       addRecentEpisodeId(id);
       const url = new URL(window.location.href);
@@ -942,6 +1087,24 @@ export default function App() {
     } catch (err: unknown) {
       if (!pageRequests.current.isCurrent(requestId)) return;
       setErrorMsg(err instanceof Error ? err.message : '恢复失败');
+      if (continuingMcp) {
+        try {
+          const view = await readGridWorldExecution(id);
+          if (!pageRequests.current.isCurrent(requestId)) return;
+          if (view.artifact) {
+            setArtifact(view.artifact);
+            setLiveRun(current => current && view.artifact ? { ...current, events: view.artifact.events,
+              status: 'completed', canContinue: false } : null);
+            addRecentEpisodeId(id);
+            setErrorMsg(null);
+          } else {
+            const interrupted = view.status === 'interrupted';
+            setLiveRun(current => current ? { ...current, events: view.events,
+              status: view.status, canContinue: view.schema_version === '1.2' ? view.can_resume : interrupted,
+              resumeBlocked: view.schema_version === '1.2' && interrupted && !view.can_resume } : current);
+          }
+        } catch { /* keep the last confirmed frame when the lookup fails */ }
+      }
     } finally {
       if (pageRequests.current.isCurrent(requestId)) finishLoading();
     }
@@ -1171,6 +1334,10 @@ export default function App() {
   const configureClassroomScenario = (task: TaskOption, target: 'single' | 'experiment') => {
     if (isLoading || metadataLoading || !meta?.tasks.some((item) => item.id === task.id)) return;
     const model = activeTab === 'single' ? selectedModel : expModel;
+    if (target === 'experiment' && meta.models.some(item => item.id === model && item.provider === 'jdcloud')) {
+      setErrorMsg('京东云 GPT 和 Claude 暂支持单次运行，请在实验配置中选择其他模型');
+      return;
+    }
     if (!meta.models.some((item) => item.id === model)) {
       setErrorMsg('请先选择当前目录中的模型，再配置演示场景');
       return;
@@ -1181,7 +1348,7 @@ export default function App() {
       setSelectedSingleTask(task.id);
       setSingleTaskQuery('');
       setMaxSteps(task.max_steps);
-      setSingleTokenBudget(task.token_budget);
+      setSingleTokenBudget(singleTokenBudgetDefault(task));
       setExecutionSeconds(300);
       setSingleRuntimeBackend('langgraph');
       setSingleRuntimeStrategy('handwritten');
@@ -1220,6 +1387,19 @@ export default function App() {
     });
   };
 
+  const usesTaskCatalog = workspace === 'tasks' || workspace === 'workbench'
+    || (workspace === 'episode' && singleConfigOpen);
+  const usesModelCatalog = workspace === 'workbench' || workspace === 'experiment-new'
+    || workspace === 'experiments' || workspace === 'gridworld'
+    || (workspace === 'gridworld-episode' && singleConfigOpen)
+    || (workspace === 'episode' && (singleConfigOpen || episodeSection === 'review'));
+  const upstreamUnavailable = usesModelCatalog && meta?.model_catalog_status === 'unavailable';
+  const missingSources: string[] = [];
+  const issues = meta?.catalog_issues ?? [];
+  if (usesTaskCatalog && issues.includes('bfcl_adapted')) missingSources.push('BFCL Python 任务');
+  if (usesTaskCatalog && issues.includes('bfcl_java_adapted')) missingSources.push('BFCL Java 任务');
+  if (usesModelCatalog && issues.includes('local_models')) missingSources.push('本机模型清单');
+
   const currentSingleModelMeta = meta?.models.find((m) => m.id === selectedModel);
   const gridworldTaskMeta = meta?.tasks.find((task) => task.suite === 'gridworld' && task.id === selectedSingleTask);
   const gridworldRealGallery = selectedSingleTask === gridworldRealGalleryDefaults.taskId
@@ -1229,10 +1409,14 @@ export default function App() {
   const gridworldOutputPerCall = currentSingleModelMeta?.provider === 'fake' ? 800 : gridworldRealBudget.perCall;
   const gridworldOutputTotal = (gridworldMaxSteps * gridworldOutputPerCall).toLocaleString('en-US');
   const gridworldAllowedModels = new Set(gridworldTaskMeta?.allowed_model_ids ?? []);
+  const canSelectGridworldMcp = isGridWorldWorkspace && gridworldTaskMeta?.supports_mcp === true
+    && (currentSingleModelMeta?.provider === 'fake'
+      || (currentSingleModelMeta && gridworldAllowedModels.has(currentSingleModelMeta.id)));
+  const gridworldUsesMcp = canSelectGridworldMcp && gridworldTransport === 'mcp';
   const gridworldModelOptions = meta?.models.filter(model =>
     model.provider === 'fake' || gridworldAllowedModels.has(model.id)) ?? [];
   const currentExpModelMeta = meta?.models.find((m) => m.id === expModel);
-  const experimentTasks = meta?.tasks.filter((task) => task.suite === 'tool_lab_core'
+  const experimentTasks = meta?.tasks.filter((task) => task.suite === 'tool_lab_core' && task.execution_mode !== 'interactive'
     && (comparisonAxis !== 'reflection' || task.supports_reflection)) ?? [];
   const singleTasks = meta?.tasks.filter((task) => task.suite === selectedSuite) ?? [];
   const filteredSingleTasks = singleTasks.filter((task) => {
@@ -1242,9 +1426,10 @@ export default function App() {
   });
   const bfclTaskCount = meta?.tasks.filter((task) => task.suite === 'bfcl_adapted').length ?? 0;
   const selectedSingleTaskMeta = singleTasks.find((task) => task.id === selectedSingleTask);
+  const isInteractive = !isGridWorldWorkspace && (Boolean(interactiveId) || selectedSingleTaskMeta?.execution_mode === 'interactive');
   const defaultSingleMaxSteps = selectedSingleTaskMeta?.max_steps ?? (selectedSuite !== 'tool_lab_core' ? 1 : 6);
-  const defaultSingleTokenBudget = selectedSingleTaskMeta?.category === 'evidence_chain'
-    || selectedSuite === 'gridworld' ? selectedSingleTaskMeta?.token_budget ?? 16000 : 8000;
+  const defaultSingleTokenBudget = selectedSuite === 'gridworld' && !selectedSingleTaskMeta
+    ? 16000 : singleTokenBudgetDefault(selectedSingleTaskMeta);
   const singleAdvancedChangeCount = [
     singleRuntimeStrategy !== 'handwritten',
     singleContextChoice !== 'full',
@@ -1278,8 +1463,8 @@ export default function App() {
   const proposedCalls = activeStep?.events.filter((event) => event.event_type === 'TOOL_CALL_PROPOSED') ?? [];
   const proposedCall = proposedCalls[0];
   const validation = activeStep?.events.find((event) => event.event_type === 'TOOL_CALL_VALIDATED');
-  const toolResult = activeStep?.events.find((event) =>
-    event.event_type === 'TOOL_SUCCEEDED' || event.event_type === 'TOOL_FAILED');
+  const toolResult = activeStep?.events.filter((event) =>
+    event.event_type === 'TOOL_SUCCEEDED' || event.event_type === 'TOOL_FAILED').at(-1);
   const replaySnapshot = artifact
     ? snapshotAt(artifact, activeReplayEvent?.event_id)
     : { state: null, source: '尚无环境快照' };
@@ -1297,7 +1482,7 @@ export default function App() {
     ? validation.payload.error_code : null;
   const validationRejected = Boolean(validationError || validation?.payload.arguments_valid === false
     || validation?.payload.permitted === false);
-  const stepFailed = Boolean(activeStep?.events.some(event => event.event_type === 'TOOL_FAILED'
+  const stepFailed = Boolean(activeStep?.events.some(event => isUnrecoveredToolFailure(event, activeStep.events)
     || event.event_type === 'TOOL_CALL_VALIDATED' && Boolean(event.payload.error_code || event.payload.permitted === false || event.payload.arguments_valid === false))
     || toolResult?.event_type === 'TOOL_FAILED'
     || validationRejected || finishedEvent?.payload.success === false);
@@ -1620,7 +1805,7 @@ export default function App() {
           disabled={isLoading}
         >
           {!expModel && <option value="" disabled>请选择评测模型</option>}
-          {meta?.models.map((m) => (
+          {meta?.models.filter(m => m.provider !== 'jdcloud').map((m) => (
             <option key={m.id} value={m.id}>
               {m.name} {m.is_default ? '· 目录默认' : ''} {m.is_experimental ? '· 实验性' : ''}
             </option>
@@ -1883,10 +2068,10 @@ export default function App() {
           <div>
             <div className="page-eyebrow">Agent 评测工作台</div>
             <h1 id="page-title">
-              {isGridWorldWorkspace ? artifact ? 'GridWorld 运行详情' : 'GridWorld' : workspace === 'tasks' ? '选择下一项探索' : workspace === 'runs' ? '运行记录' : workspace === 'experiments' ? '实验中心' : activeTab === 'experiment' ? experiment ? '对照实验结果' : '比较策略差异' : artifact ? '运行详情' : liveRun ? 'Agent 正在执行' : '运行一个 Agent 任务'}
+              {workspace === 'windpost' ? '风邮岛 · 暮色归航' : workspace === 'harbor' ? '雾港共营 · 第一班船' : workspace === 'cooperative' ? 'GridWorld 协作任务' : isGridWorldWorkspace ? artifact ? 'GridWorld 运行详情' : 'GridWorld' : workspace === 'tasks' ? '选择下一项探索' : workspace === 'runs' ? '运行记录' : workspace === 'experiments' ? '实验中心' : activeTab === 'experiment' ? experiment ? '对照实验结果' : '比较策略差异' : artifact ? '运行详情' : liveRun ? 'Agent 正在执行' : '运行一个 Agent 任务'}
             </h1>
             <p>
-              {isGridWorldWorkspace ? '在局部视野内探索地图，拾取钥匙，开启门并抵达目标。' : workspace === 'tasks' ? '浏览任务目标、交付要求与工具能力，再进入工作台配置。' : workspace === 'runs' ? '找到本机最近访问的任务，核查结果与执行依据。' : workspace === 'experiments' ? '从同一配置中选择两局，比较模型的迷宫路线、用量和耗时。' : activeTab === 'experiment'
+              {workspace === 'windpost' ? '自由探索九处岛屿风景。场景预览不调用模型。' : workspace === 'harbor' ? '回放三名经营者在港口的九班决策。' : workspace === 'cooperative' ? '用同一份冷链订单比较单 Agent 与双 Agent 的执行过程。' : isGridWorldWorkspace ? '在局部视野内探索地图，拾取钥匙，开启门并抵达目标。' : workspace === 'tasks' ? '浏览任务目标、交付要求与工具能力，再进入工作台配置。' : workspace === 'runs' ? '找到本机最近访问的任务，核查结果与执行依据。' : workspace === 'experiments' ? '从同一配置中选择两局，比较模型的迷宫路线、用量和耗时。' : activeTab === 'experiment'
                 ? '固定任务、模型、种子与预算，每次比较上下文、恢复策略或 Runtime 中的一项。'
                 : '运行一个任务，核查评测结论、环境状态与完整 Trace。'}
             </p>
@@ -1896,8 +2081,25 @@ export default function App() {
           </span>}
         </section>
 
+        {areaFor(workspace) === 'gridworld' && <div className="episode-detail-navigation">
+          <nav aria-label="GridWorld 模式" className="gridworld-modes">
+            <button type="button" className={isGridWorldWorkspace ? 'active' : ''} aria-pressed={isGridWorldWorkspace}
+              disabled={isLoading && loadingActivity === 'run' && !activeJobId}
+              onClick={() => { if (!isGridWorldWorkspace) navigateWorkspace('gridworld'); }}>单人迷宫</button>
+            <button type="button" className={workspace === 'cooperative' ? 'active' : ''} aria-pressed={workspace === 'cooperative'}
+              disabled={isLoading && loadingActivity === 'run' && !activeJobId}
+              onClick={() => { if (workspace !== 'cooperative') navigateWorkspace('cooperative'); }}>协作任务</button>
+            {fogHarborAvailable && <button type="button" className={workspace === 'harbor' ? 'active' : ''}
+              aria-pressed={workspace === 'harbor'} disabled={isLoading && loadingActivity === 'run' && !activeJobId}
+              onClick={() => { if (workspace !== 'harbor') navigateWorkspace('harbor'); }}>雾港共营</button>}
+            <button type="button" className={workspace === 'windpost' ? 'active' : ''}
+              aria-pressed={workspace === 'windpost'} disabled={isLoading && loadingActivity === 'run' && !activeJobId}
+              onClick={() => { if (workspace !== 'windpost') navigateWorkspace('windpost'); }}>风邮岛</button>
+          </nav>
+        </div>}
+
         {/* Error Alert Box */}
-        {recoveryListError && (
+        {workspace !== 'windpost' && recoveryListError && (
           <p className="inline-note" role="status">待恢复记录读取失败，列表可能不完整。请刷新页面重新读取。</p>
         )}
         {errorMsg && (
@@ -1906,15 +2108,25 @@ export default function App() {
             <div>{errorMsg}</div>
           </div>
         )}
-        {(metadataError || (meta?.model_catalog_status === 'unavailable'
-          && (workspace === 'workbench' || workspace === 'experiment-new' || (workspace === 'episode' && episodeSection === 'review')))) && (
-          <div className="alert-box alert-error" role="status">
-            <span className="alert-label">模型目录暂不可用</span>
+        {workspace !== 'windpost' && (metadataError || upstreamUnavailable || missingSources.length > 0) && (
+          <div className={metadataError || upstreamUnavailable ? 'alert-box alert-error' : 'alert-box model-catalog-caution'}
+            role="status">
+            <span className="alert-label">
+              {metadataError || upstreamUnavailable ? '模型目录暂不可用' : '目录不完整'}
+            </span>
             <div>
-              <p>{metadataError ? `目录读取失败：${metadataError}` : '此前未能读取 AIHubMix 模型目录，普通候选暂时隐藏；带日期实测的目录例外可能仍可选，不表示已确认当前可用。'}</p>
-              <p>可先用 Fake，或查看候选说明后尝试；上游失败状态最多缓存 30 秒，连接恢复后请重新读取。</p>
+              {metadataError ? <p>目录读取失败，{metadataError}</p> : <>
+                {missingSources.length > 0 && (
+                  <p>{missingSources.join('、')}未完整加载。其他选项仍可用。</p>
+                )}
+                {upstreamUnavailable && (
+                  <p>暂时无法读取 AIHubMix 模型目录。可先用 Fake。上游失败状态最多缓存 30 秒，已列出的型号仍需实际运行确认。</p>
+                )}
+              </>}
               <button type="button" className="btn-secondary" disabled={metadataLoading || isLoading}
-                onClick={() => void loadMetadata()}>{metadataLoading ? '正在重新读取…' : '重新读取模型目录'}</button>
+                onClick={() => void loadMetadata()}>
+                {metadataLoading ? '正在重新读取…' : metadataError || upstreamUnavailable ? '重新读取模型目录' : '重新读取目录'}
+              </button>
             </div>
           </div>
         )}
@@ -1930,7 +2142,7 @@ export default function App() {
           hasSavedResult={Boolean(artifact || experiment || activeJobId)} onConfigure={configureClassroomScenario} />}
 
         <div hidden={workspace !== 'tasks'}><TaskLibrary tasks={meta?.tasks.filter(task => task.suite !== 'gridworld') ?? []} loading={metadataLoading || (!meta && !metadataError)} unavailable={Boolean(metadataError && !meta)}
-          disabled={isLoading || metadataLoading || !meta} onSelect={selectLibraryTask} /></div>
+          disabled={isLoading || metadataLoading || !meta} onSelect={selectLibraryTask} onReload={() => void loadMetadata()} /></div>
         <div hidden={workspace !== 'runs'}><RunRecords ids={recentEpisodeIds} summaries={episodeHistorySummaries}
           value={inputEpisodeId} busy={isLoading} onChange={setInputEpisodeId} onRead={loadEpisodeById} /></div>
             {workspace === 'runs' && resumableEpisodeIds.length > 0 && (
@@ -1949,8 +2161,17 @@ export default function App() {
                 </div>
               </section>
             )}
+        {workspace === 'runs' && <FogHarborRunRecord
+          disabled={isLoading && loadingActivity === 'run' && !activeJobId}
+          onOpen={id => navigateWorkspace('harbor', id)} />}
+        {workspace === 'cooperative' && <CooperativeComparison deepseekModel={meta?.models.find(model => model.provider === 'deepseek')?.id} />}
+        {workspace === 'windpost' && <iframe className="windpost-viewer" title="风邮岛三维场景"
+          src="/windpost/index.html" allowFullScreen />}
+        {workspace === 'harbor' && <FogHarborReplay
+          key={harborId ?? 'new-harbor-run'} runId={harborId}
+          onStart={id => navigateWorkspace('harbor', id)} onBack={() => navigateWorkspace('runs')} />}
         {workspace === 'experiments' && <section className="experiment-index" aria-label="实验中心">
-          <GridWorldComparison models={meta?.models ?? []} />
+          <GridWorldComparison meta={meta} refreshing={metadataLoading || Boolean(metadataError)} />
           {activeJobId && experimentOperations}
           <details className="comparison-strategies">
           <summary>策略实验</summary>
@@ -2436,6 +2657,28 @@ export default function App() {
         {/* TAB 2: SINGLE EPISODE MODE */}
         {(workspace === 'workbench' || workspace === 'episode' || isGridWorldWorkspace) && (
           <div>
+            {isInteractive ? <InteractiveEpisode key={interactiveId ?? 'new'} episodeId={interactiveId}
+              onLocation={id => { const url = new URL('/workbench?mode=single', window.location.origin); if (id) url.searchParams.set('interactive_id', id); commitLocation(url); }}
+              models={meta?.models.filter(model => model.provider !== 'fake'
+                && selectedSingleTaskMeta?.allowed_model_ids?.includes(model.id)) ?? []}
+              onCompleted={id => addRecentEpisodeId(id)} onChooseTask={() => navigateWorkspace('tasks')} /> : <>
+            {tutorialLab && pendingTutorial && workspace === 'gridworld' && !artifact && (
+              <div className="persistence-bar persistence-bar-spaced" role="status">
+                <span>{isLoading ? '任务登记后可关闭页面。回到这里即可查看进度。'
+                  : '钥匙与门 · 上次离线任务可重新连接，查看进度不会重复运行。'}</span>
+                {!isLoading && <button type="button" className="btn-secondary"
+                  onClick={() => void handleRunEpisode(pendingTutorial)}>重新连接本局</button>}
+              </div>
+            )}
+            {pendingId !== undefined && !artifact && !isLoading && (
+              <div className="persistence-bar persistence-bar-spaced" role="status">
+                {pendingId ? <>
+                  <span>上次运行待核对{!liveRun && ` · ${pendingId}`}。查询只读取保存结果，不会重复运行。</span>
+                  <button className="btn-secondary" type="button"
+                    onClick={() => void loadEpisodeById(pendingId, false, liveRun?.events ?? [])}>只读查询本次结果</button>
+                </> : <span>未收到运行 ID，无法自动查询。后台状态未知，重新运行可能产生额外费用。</span>}
+              </div>
+            )}
             {/* Persistent ID Bar */}
             {(artifact || liveRun) && <div className="persistence-bar persistence-bar-spaced">
               <div className="persistence-cluster">
@@ -2466,6 +2709,7 @@ export default function App() {
                       导出 JSON
                     </button>
                     {!artifact.evaluation.success
+                      && artifact.run_config.tool_transport !== 'mcp'
                       && !(artifact.run_config.environment_version === 'gridworld-key-door-v1'
                         && artifact.agent.model.provider !== 'fake') && (
                       <button className="btn-secondary" disabled={isLoading}
@@ -2488,7 +2732,7 @@ export default function App() {
                   requestAnimationFrame(() => document.querySelector<HTMLElement>('#config-panel > summary')?.focus());
                 }}>修改任务与配置</button>}
             </div>}
-            {artifact && <p className="saved-run-context">已保存运行 · {artifact.task.name} · {artifact.agent.model.model} · {artifact.agent.runtime_backend ?? 'Runtime 未记录'}</p>}
+            {artifact && <p className="saved-run-context">已保存运行 · {artifact.task.name} · {artifact.agent.model.model} · {artifact.agent.runtime_backend ?? 'Runtime 未记录'}{artifact.run_config.tool_transport === 'mcp' ? ' · MCP HTTP' : ''}</p>}
             {copyNotice && (
               <div className="copy-feedback" role="status" aria-live="polite">
                 {copyNotice}
@@ -2507,12 +2751,12 @@ export default function App() {
 
             <div className={`dashboard-grid single-dashboard ${artifact ? 'has-artifact' : liveRun ? 'streaming' : 'configuring'}`}>
               <div className="execution-stage">
-                <div hidden={Boolean(artifact && !singleConfigOpen)} id="single-stage-controls" className="single-launch-bar stage-launch-bar" tabIndex={-1} aria-label="舞台运行配置">
+                <div hidden={Boolean((artifact || liveRun?.canContinue) && !singleConfigOpen)} id="single-stage-controls" className="single-launch-bar stage-launch-bar" tabIndex={-1} aria-label="舞台运行配置">
                   <div className="single-launch-summary" aria-live="polite">
                     <small>{artifact ? '下次运行草稿 · 不修改当前保存结果' : '当前运行配置'}</small>
                     <strong>{selectedSingleTaskMeta?.name ?? '请选择任务'}</strong>
                     <span>{selectedSuite === 'gridworld'
-                      ? `${currentSingleModelMeta?.name ?? '请选择模型'} · ${currentSingleModelMeta?.provider === 'fake' ? 'Fake 离线试玩' : '真实模型实验性运行'}`
+                      ? `${currentSingleModelMeta?.name ?? '请选择模型'} · ${currentSingleModelMeta?.provider === 'fake' ? 'Fake 离线试玩' : '真实模型实验性运行'} · ${gridworldUsesMcp ? 'MCP HTTP' : '本地工具'}`
                       : `${currentSingleModelMeta?.name || selectedModel || '请选择模型'} · ${singleRuntimeBackend === 'langgraph' ? 'LangGraph' : singleRuntimeBackend === 'pydantic_ai' ? 'PydanticAI' : 'Reference'} · ${singleToolTransport === 'mcp' && selectedSingleTaskMeta?.supports_mcp ? 'MCP HTTP' : selectedSuite === 'tool_lab_core' ? '本地工具' : '本地函数调用提议评测'}`}</span>
                     <span className="single-parameter-summary">{selectedSuite === 'gridworld'
                       ? `最多 ${gridworldMaxSteps} 轮 · 单次 ${gridworldOutputPerCall.toLocaleString('en-US')} 输出 Token · 累计 ${currentSingleModelMeta?.provider === 'fake' ? '16,000' : gridworldRealBudget.total} Token · 累计输出 ${gridworldOutputTotal} · ${gridworldSeconds} 秒`
@@ -2535,7 +2779,7 @@ export default function App() {
                           panel?.scrollIntoView({ block: 'start' });
                         });
                       }}>{singleConfigOpen ? '完成配置' : '修改任务与配置'}</button>
-                    <button id="run-button" className="btn-primary" onClick={handleRunEpisode} disabled={!isSingleRunReady}
+                    <button id="run-button" className="btn-primary" onClick={() => void handleRunEpisode()} disabled={!isSingleRunReady}
                       aria-describedby={singleRunHint ? 'single-run-hint' : undefined}>
                       {isLoading ? <><div className="spinner" /><span>{loadingActivity === 'history' ? '正在读取历史记录…' : '正在运行 Episode…'}</span></> : <span>开始运行 Episode</span>}
                     </button>
@@ -2575,7 +2819,7 @@ export default function App() {
                                   ?? meta?.tasks.find((task) => task.suite === 'tool_lab_core');
                                 if (first) setSelectedSingleTask(first.id);
                                 setMaxSteps(first?.max_steps ?? 6);
-                                setSingleTokenBudget(8000);
+                                setSingleTokenBudget(DEFAULT_SINGLE_TOKEN_BUDGET);
                                 setSingleToolTransport('local');
                                 setSingleFaultProfile('none');
                               }} />
@@ -2593,7 +2837,7 @@ export default function App() {
                                 const first = meta?.tasks.find((task) => task.suite === 'bfcl_adapted');
                                 if (first) setSelectedSingleTask(first.id);
                                 setMaxSteps(1);
-                                setSingleTokenBudget(8000);
+                                setSingleTokenBudget(DEFAULT_SINGLE_TOKEN_BUDGET);
                                 setSingleToolTransport('local');
                                 setSingleFaultProfile('none');
                               }} />
@@ -2611,7 +2855,7 @@ export default function App() {
                                 const first = meta?.tasks.find((task) => task.suite === 'bfcl_java_adapted');
                                 if (first) setSelectedSingleTask(first.id);
                                 setMaxSteps(1);
-                                setSingleTokenBudget(8000);
+                                setSingleTokenBudget(DEFAULT_SINGLE_TOKEN_BUDGET);
                                 setSingleToolTransport('local');
                                 setSingleFaultProfile('none');
                               }} />
@@ -2624,7 +2868,6 @@ export default function App() {
                         <div className="suite-provenance">
                           <strong>{currentSingleModelMeta?.provider === 'fake'
                             ? '离线 Fake 试玩'
-                            : currentSingleModelMeta?.provider === 'deepseek' || currentSingleModelMeta?.provider === 'jdcloud' ? currentSingleModelMeta.name
                             : `${currentSingleModelMeta?.name ?? selectedModel} · 实验性真实运行`}</strong>
                           <p>{currentSingleModelMeta?.provider === 'fake'
                             ? `固定路线离线试玩。最多 ${gridworldMaxSteps} 轮、累计 16,000 Token 和 300 秒。`
@@ -2673,8 +2916,7 @@ export default function App() {
                               }
                               if (maxSteps === defaultSingleMaxSteps) setMaxSteps(task.max_steps);
                               if (singleTokenBudget === defaultSingleTokenBudget) {
-                                setSingleTokenBudget(task.suite === 'gridworld' || task.category === 'evidence_chain'
-                                  ? task.token_budget : 8000);
+                                setSingleTokenBudget(singleTokenBudgetDefault(task));
                               }
                               setSelectedSingleTask(task.id);
                               setSingleToolTransport('local');
@@ -2748,6 +2990,19 @@ export default function App() {
                     </div>
                   </details>
                 </div>
+                {isGridWorldWorkspace && <div className="form-group">
+                  <label className="form-label" htmlFor="gridworld-transport">动作执行方式</label>
+                  <select id="gridworld-transport" className="form-select"
+                    value={canSelectGridworldMcp ? gridworldTransport : 'local'}
+                    disabled={isLoading || !canSelectGridworldMcp}
+                    onChange={event => setGridworldTransport(event.target.value === 'mcp' ? 'mcp' : 'local')}>
+                    <option value="local">本地工具</option>
+                    {canSelectGridworldMcp && <option value="mcp">MCP HTTP</option>}
+                  </select>
+                  {!canSelectGridworldMcp && <p className="metric-sub">{selectedSingleTask === 'key-door-001-v1'
+                    && gridworldTaskMeta?.supports_mcp === false
+                    ? '当前服务未启用此关的 MCP HTTP。' : 'MCP HTTP 适用于首个钥匙门关卡。'}</p>}
+                </div>}
                 {isGridWorldWorkspace && !gridworldModelOptions.some(model => model.provider !== 'fake') && (
                   <p className="task-list-message" role="status">
                     当前模型目录未提供 GridWorld 准入的真实型号；仍可使用 Fake 离线试玩。
@@ -2935,9 +3190,9 @@ export default function App() {
                   </div>
                   {artifact ? (
                     <EpisodeSummary artifact={artifact}
-                      explanation={explainFailure(artifact.episode.detail || artifact.evaluation.reason, {
-                        used: artifact.episode.token_usage.prompt_tokens, limit: artifact.agent.budget?.max_prompt_tokens,
-                      })} />
+                      explanation={artifact.episode.detail === 'submitted'
+                        ? artifact.evaluation.success ? '已提交，规则检查通过' : '已提交，规则检查未通过'
+                        : explainFailure(artifact.episode.detail || artifact.evaluation.reason, artifact.run_config.environment_version, artifact)} />
                   ) : (
                     <div className="empty-state compact-empty">
                       <div>运行完成后，评测指标与只读 Trace 会显示在这里。</div>
@@ -2945,7 +3200,7 @@ export default function App() {
                   )}
                 </section>
 
-                {artifact && !singleConfigOpen && !isLoading && <div hidden={episodeSection !== 'review'}><EpisodeReviewPanel key={artifact.episode.episode_id} artifact={artifact} models={meta?.models ?? []} /></div>}
+                {artifact && !singleConfigOpen && !isLoading && <div hidden={episodeSection !== 'review'}><EpisodeReviewPanel key={artifact.episode.episode_id} artifact={artifact} models={meta?.models.filter(m => m.provider !== 'jdcloud') ?? []} /></div>}
 
                 {/* Trace Timeline */}
                 <section hidden={Boolean(artifact && episodeSection !== 'process')} className="card" id="trace-panel" ref={tracePanelRef} tabIndex={-1} aria-labelledby="trace-title">
@@ -2965,15 +3220,28 @@ export default function App() {
                   {liveRun ? (
                     <>
                       <p className="loading-note" role="status">
-                        {liveRun.status === 'running' ? '正在接收真实 Trace 事件。' : liveRun.status === 'completed' ? '本次运行已结束，结果已保存。' : '实时连接已中断，后端运行状态未知。'}
+                        {liveRun.status === 'running' ? '正在接收真实 Trace 事件。' : liveRun.status === 'completed' ? '本次运行已结束，结果已保存。' : liveRun.canContinue ? 'MCP 连接中断，地图停在最后一个已确认动作。' : liveRun.resumeBlocked ? '运行已中断。上一次模型请求状态无法确认，可查看已保存进度。' : '实时连接已中断，后端运行状态未知。'}
                         {liveRun.environmentVersion === 'gridworld-key-door-v1'
                           && liveRun.provider && liveRun.provider !== 'fake'
-                          && ` ${meta?.models.find(model => model.id === liveRun.model)?.name ?? liveRun.model} · 真实运行；临时累计 Token 额度 ${gridworldRealBudget.total}，费用可能未知。`}
+                          && ` ${meta?.models.find(model => model.id === liveRun.model)?.name ?? liveRun.model} · 实验性真实运行；临时累计 Token 额度 ${gridworldRealBudget.total}，费用可能未知。`}
+                        {liveRun.gridworldMcp && ' · MCP HTTP'}
                         {liveRun.episodeId && ` Episode ID：${liveRun.episodeId}`}
                       </p>
+                      {liveRun.gridworldMcp && liveRun.episodeId && <div className="interactive-actions">
+                        {liveRun.canContinue && <button type="button" className="btn-primary"
+                          disabled={isLoading} onClick={() => void handleResumeEpisode(liveRun.episodeId!)}>
+                          继续本次运行
+                        </button>}
+                        {liveRun.status !== 'completed' && <button type="button" className="btn-secondary"
+                          disabled={isLoading} onClick={() => void loadEpisodeById(liveRun.episodeId!, false)}>
+                          读取保存进度
+                        </button>}
+                      </div>}
+                      {liveRun.status === 'interrupted' && !liveRun.episodeId && <p className="inline-note">尚未收到运行 ID，无法定位原记录。请先核对运行情况，重复启动可能再次计费。</p>}
                       {liveRun.environmentVersion === 'gridworld-key-door-v1' && <GridWorldMap key="live-gridworld" events={liveRun.events} animate />}
-                      {liveRun.events.length > 0 && <McpFlowReplay displayMode={liveRun.status === 'completed' ? 'completed' : 'live'} events={liveRun.events}
+                      {liveRun.events.length > 0 && <McpFlowReplay saved={liveRun.status === 'completed' ? artifact : null} displayMode={liveRun.status === 'completed' ? 'completed' : 'live'} events={liveRun.events}
                         environmentVersion={liveRun.environmentVersion} model={liveRun.model} provider={liveRun.provider}
+                        strategy={artifact?.agent.runtime_strategy} faultProfile={artifact ? artifact.task.evaluator_config.fault_profile : liveRun.faultProfile}
                         finalState={artifact?.episode.final_state ?? {}} evaluation={artifact?.evaluation}
                         termination={artifact?.episode.termination_reason ?? (liveRun.status === 'running' ? '运行中' : '连接中断')}
                         detail={artifact?.episode.detail ?? ''} />}
@@ -3005,8 +3273,9 @@ export default function App() {
                         </button>
                       </div>
                       <div ref={replayMotionRef} className="replay-content" data-view={replayView}>
-                      {replayView === 'flow' && <McpFlowReplay key={artifact.episode.episode_id}
+                      {replayView === 'flow' && <McpFlowReplay saved={artifact} key={artifact.episode.episode_id}
                         events={artifact.events} environmentVersion={artifact.run_config.environment_version ?? ''}
+                        strategy={artifact.agent.runtime_strategy} faultProfile={artifact.task.evaluator_config.fault_profile}
                         model={artifact.agent.model.model} provider={artifact.agent.model.provider} finalState={artifact.episode.final_state}
                         evaluation={artifact.evaluation}
                         termination={artifact.episode.termination_reason} detail={artifact.episode.detail}
@@ -3321,6 +3590,7 @@ export default function App() {
             {!isGridWorldWorkspace && <ClassroomScenarios tasks={meta?.tasks ?? []} disabled={isLoading || metadataLoading || !meta}
               selectedTaskNames={(meta?.tasks ?? []).filter((task) => task.id === selectedSingleTask).map((task) => task.name)}
               hasSavedResult={Boolean(artifact || experiment || activeJobId)} onConfigure={configureClassroomScenario} />}
+            </>}
           </div>
         )}
       </main>

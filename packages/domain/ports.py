@@ -37,6 +37,7 @@ class ModelProviderError(RuntimeError):
             "MODEL_RETIRED",
             "UPSTREAM_CHANNEL_UNAVAILABLE",
             "UPSTREAM_GATEWAY_ERROR",
+            "INSUFFICIENT_BALANCE",
             "CLIENT_REQUEST_FAILED",
             "NETWORK_CONNECTION_FAILED",
             "REQUEST_TIMEOUT",

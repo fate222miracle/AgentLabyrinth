@@ -13,11 +13,13 @@ import os
 import socket
 import ssl
 import threading
-import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
+from concurrent.futures import Future
 from decimal import Decimal
 from pathlib import Path
+from time import monotonic
 from typing import Any, Literal, NoReturn
 
 from packages.domain.models import (
@@ -36,9 +38,52 @@ from packages.domain.ports import ModelProvider, ModelProviderError
 DEFAULT_BASE_URL = "https://aihubmix.com/v1"
 DEFAULT_MODEL = "coding-glm-5.3-free"
 
-# ponytail: one local process/account; use an account-scoped limiter for multi-user deployment.
-_request_lock = threading.Lock()
-_next_request_at = 0.0
+
+class _RequestPacer:
+    """Process-wide FIFO for spaced starts across provider instances and event loops."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._waiting: dict[Future[float], None] = {}
+        self._next_start = 0.0
+
+    def _leave(self, ticket: Future[float], interval: float | None = None) -> bool:
+        """Cancellation and worker dispatch race for the same ticket. Only one wins."""
+        with self._lock:
+            if ticket not in self._waiting:
+                return False
+            head = next(iter(self._waiting)) is ticket
+            del self._waiting[ticket]
+            if interval is not None:
+                self._next_start = monotonic() + interval
+            if head and self._waiting:
+                next(iter(self._waiting)).set_result(self._next_start)
+            return True
+
+    async def send(self, interval: float, post: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        ticket: Future[float] = Future()
+        with self._lock:
+            if not self._waiting:
+                ticket.set_result(self._next_start)
+            self._waiting[ticket] = None
+
+        def dispatch() -> dict[str, Any]:
+            # Start the interval here, even if the thread pool was saturated.
+            if not self._leave(ticket, interval):
+                raise asyncio.CancelledError
+            return post()
+
+        try:
+            # Keep ticket completion under the lock even on cancellation.
+            ready_at = await asyncio.shield(asyncio.wrap_future(ticket))
+            while (delay := ready_at - monotonic()) > 0:
+                await asyncio.sleep(delay)
+            return await asyncio.to_thread(dispatch)
+        finally:
+            self._leave(ticket)
+
+
+_request_pacer = _RequestPacer()
 
 
 def _transport_failure(
@@ -173,7 +218,6 @@ class AIHubMixModelProvider(ModelProvider):
 
     provider_name = "aihubmix"
     unknown_price_version = "aihubmix-free-unverified"
-    preserve_message_unicode = False
 
     def __init__(
         self,
@@ -196,6 +240,8 @@ class AIHubMixModelProvider(ModelProvider):
         if self._api_key and self._api_key != "your_api_key_here":
             return self._api_key
         return get_aihubmix_api_key()
+
+    preserve_message_unicode = False
 
     def _message_json(self, value: object, *, arguments: bool = False) -> str:
         # These JSON strings become model input after the HTTP envelope is decoded.
@@ -268,14 +314,17 @@ class AIHubMixModelProvider(ModelProvider):
         ]
 
     def _send_http_request(self, payload: dict[str, Any], api_key: str) -> dict[str, Any]:
+        return self._post_json(payload, api_key, url=f"{self._base_url}/chat/completions")
+
+    def _post_json(
+        self,
+        payload: dict[str, Any],
+        api_key: str,
+        *,
+        url: str,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Execute synchronous HTTP POST request with sanitized error handling."""
-        global _next_request_at
-        if self._min_request_interval > 0:
-            with _request_lock:
-                scheduled = max(time.monotonic(), _next_request_at)
-                _next_request_at = scheduled + self._min_request_interval
-            time.sleep(max(0.0, scheduled - time.monotonic()))
-        url = f"{self._base_url}/chat/completions"
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             url,
@@ -283,12 +332,12 @@ class AIHubMixModelProvider(ModelProvider):
             headers={
                 "Content-Type": "application/json",
                 "User-Agent": "AgentLabyrinth-M1/0.1",
+                **(extra_headers or {}),
             },
             method="POST",
         )
-        # Do not forward the provider credential to a redirect target.
-        req.add_unredirected_header("Authorization", f"Bearer {api_key}")
 
+        req.add_unredirected_header("Authorization", f"Bearer {api_key}")
         try:
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:
                 resp_bytes = resp.read()
@@ -308,7 +357,7 @@ class AIHubMixModelProvider(ModelProvider):
             # Inspect only known codes, including when upstream wraps them in 5xx.
             if err.code == 401:
                 code = "AUTHENTICATION_FAILED"
-            elif err.code == 402 and self.provider_name == "deepseek":
+            elif err.code == 402 and self.provider_name in ("deepseek", "jdcloud"):
                 code = "INSUFFICIENT_BALANCE"
             elif err.code == 429:
                 code = "RATE_LIMIT_EXCEEDED"
@@ -355,8 +404,16 @@ class AIHubMixModelProvider(ModelProvider):
             payload["tool_choice"] = "auto"
             payload["parallel_tool_calls"] = config.tool_call_mode == "serial"
 
-        response_data = await asyncio.to_thread(self._send_http_request, payload, api_key)
+        if self._min_request_interval > 0:
+            response_data = await _request_pacer.send(
+                self._min_request_interval, lambda: self._send_http_request(payload, api_key)
+            )
+        else:
+            response_data = await asyncio.to_thread(self._send_http_request, payload, api_key)
 
+        return self._parse_response(response_data, config)
+
+    def _parse_response(self, response_data: dict[str, Any], config: ModelConfig) -> ModelResponse:
         usage_data = response_data.get("usage")
         token_usage = None
         if isinstance(usage_data, dict):

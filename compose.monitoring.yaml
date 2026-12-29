@@ -1,0 +1,50 @@
+# Seventh overlay for the offline lab only. API port 8000 stays inside Compose.
+name: agentlabyrinth-monitoring-lab
+x-runtime: &runtime
+  image: agentlabyrinth-monitoring-lab-backend
+  environment:
+    AGENTLABYRINTH_MONITORING: "1"
+services:
+  api:
+    <<: *runtime
+    command: ["python", "-m", "uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+  gridworker:
+    <<: *runtime
+  judgeworker:
+    <<: *runtime
+
+  prometheus:
+    image: prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=24h
+    ports:
+      - "127.0.0.1:${LAB_PROMETHEUS_PORT:-19090}:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/rules.yml:/etc/prometheus/lab-rules.yml:ro
+      - metrics:/prometheus
+
+  grafana:
+    image: grafana/grafana@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
+    ports:
+      - "127.0.0.1:${LAB_GRAFANA_PORT:-13000}:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/lab-dashboards/queues.json
+    volumes:
+      - ./monitoring/datasource.yaml:/etc/grafana/provisioning/datasources/lab.yaml:ro
+      - ./monitoring/dashboard.yaml:/etc/grafana/provisioning/dashboards/lab.yaml:ro
+      - ./monitoring/queues.json:/var/lib/grafana/lab-dashboards/queues.json:ro
+volumes:
+  metrics:

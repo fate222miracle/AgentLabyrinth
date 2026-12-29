@@ -32,7 +32,7 @@ export default defineConfig({
     viewport: { width: 1440, height: 1000 }, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   webServer: [
     {
-      command: `cd ../.. && uv --cache-dir .uv-cache run --locked python -m scripts.web_test_server --artifacts-dir artifacts/playwright/${runId}/api --port ${apiPort} --run-id ${runId}`,
+      command: `cd ../.. && uv --cache-dir .uv-cache run --locked python -m scripts.web_test_server --artifacts-dir artifacts/playwright/${runId}/api --port ${apiPort} --run-id ${runId}${process.env.AGENTLABYRINTH_E2E_SQLITE === '1' ? ' --sqlite' : ''}`,
       env: { ...process.env, AGENTLABYRINTH_E2E_WEB_PORT: String(webPort) },
       url: `http://127.0.0.1:${apiPort}/api/v1/meta`, reuseExistingServer: false, timeout: 60_000 },
     {

@@ -28,8 +28,9 @@ def test_episode_migration_is_versioned_and_non_destructive(tmp_path: Path) -> N
         )
         command.upgrade(config, "head")
         assert inspect(connection).has_table("gridworld_comparison_reviews")
+        assert inspect(connection).has_table("cooperative_comparisons")
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0003_gridworld_reviews"
+            "0004_cooperative_comparisons"
         )
         command.upgrade(config, "head")
         with pytest.raises(RuntimeError, match="backup/export"):

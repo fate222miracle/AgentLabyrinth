@@ -1,0 +1,11 @@
+# Optional fifth overlay on the isolated PostgreSQL dispatch lab.
+name: agentlabyrinth-schedule-lab
+services:
+  api:
+    image: agentlabyrinth-schedule-lab-backend
+    environment:
+      AGENTLABYRINTH_MODEL_GATE: "1"
+  gridworker:
+    image: agentlabyrinth-schedule-lab-backend
+    environment:
+      AGENTLABYRINTH_MODEL_GATE: "1"

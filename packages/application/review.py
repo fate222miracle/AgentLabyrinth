@@ -16,7 +16,6 @@ from packages.domain.models import (
     FinalAnswer,
     Message,
     ModelConfig,
-    ProviderName,
     TokenUsage,
 )
 from packages.domain.ports import ModelProvider, ModelProviderError
@@ -92,7 +91,7 @@ class EpisodeReviewArtifact(Contract):
     rationale: str | None = Field(default=None, max_length=2000)
     event_ids: tuple[UUID, ...] = ()
     reviewer_label: str | None = Field(default=None, max_length=80)
-    provider: ProviderName | None = None
+    provider: Literal["fake", "aihubmix", "deepseek"] | None = None
     model: str | None = None
     prompt_version: JudgePromptVersion | None = None
     token_usage: TokenUsage | None = None
@@ -227,9 +226,17 @@ async def create_judge_review(
     artifact: EpisodeArtifact,
     provider: ModelProvider,
     config: ModelConfig,
+    *,
+    offline_tutorial: bool = False,
 ) -> EpisodeReviewArtifact:
     """Run one tool-free Judge request and save failures without retrying."""
-    review_input = build_review_input(artifact)
+    if offline_tutorial and (
+        config.provider != "fake"
+        or artifact.agent.model.provider != "fake"
+        or artifact.run_config.environment_version != "gridworld-key-door-v1"
+    ):
+        raise ValueError("Only offline GridWorld may review a trace without a submission")
+    review_input = build_review_input(artifact, require_submission=not offline_tutorial)
     common = {
         "review_id": uuid4(),
         "episode_id": artifact.episode.episode_id,

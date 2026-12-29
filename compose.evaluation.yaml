@@ -1,0 +1,36 @@
+# Sixth overlay. PostgreSQL and Redis stay on the existing isolated execution network.
+name: agentlabyrinth-evaluation-lab
+services:
+  api:
+    image: agentlabyrinth-evaluation-lab-backend
+    environment:
+      AGENTLABYRINTH_EVALUATION_LAB: "1"
+  gridworker:
+    image: agentlabyrinth-evaluation-lab-backend
+    environment:
+      AGENTLABYRINTH_EVALUATION_LAB: "1"
+  judgeworker:
+    image: agentlabyrinth-evaluation-lab-backend
+    pull_policy: never
+    init: true
+    command: ["python", "-m", "apps.api.gridworld_queue"]
+    networks: [execution]
+    volumes:
+      - pgkey:/run/lab-db:ro
+    environment:
+      AGENTLABYRINTH_WORKER_LAB: "1"
+      AGENTLABYRINTH_LAB_POSTGRES: "1"
+      AGENTLABYRINTH_PG_DISPATCH: "1"
+      AGENTLABYRINTH_MODEL_GATE: "1"
+      AGENTLABYRINTH_EVALUATION_LAB: "1"
+      AGENTLABYRINTH_JUDGE_WORKER: "1"
+    depends_on:
+      queue:
+        condition: service_healthy
+      labdb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import redis; redis.Redis(host='queue').ping()"]
+      interval: 5s
+      timeout: 4s
+      retries: 10

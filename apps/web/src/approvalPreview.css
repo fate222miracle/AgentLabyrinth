@@ -1,0 +1,51 @@
+.approval-preview {
+  max-width: 52rem;
+  margin-inline: auto;
+}
+
+.approval-preview .approval-card {
+  display: grid;
+  gap: 0.85rem;
+  margin-block: 1rem;
+}
+
+.approval-title,
+.approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.approval-title {
+  justify-content: space-between;
+}
+
+.approval-title h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.approval-card input {
+  width: 100%;
+}
+
+.approval-card > button {
+  justify-self: start;
+}
+
+.approval-facts {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, 4fr);
+  gap: 0.55rem 1.25rem;
+  margin: 0;
+}
+
+.approval-facts dt {
+  color: var(--text-secondary);
+}
+
+.approval-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

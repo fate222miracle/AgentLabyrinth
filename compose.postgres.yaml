@@ -1,0 +1,53 @@
+# Overlay on compose.worker.yaml + compose.queue.yaml, never on the daily platform.
+name: agentlabyrinth-postgres-lab
+services:
+  labdb:
+    image: postgres:17-alpine
+    networks: [execution]
+    environment:
+      POSTGRES_DB: episodes
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -s /run/lab-db/password ]; then
+          test ! -f "$$PGDATA/PG_VERSION"
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /run/lab-db/password
+          test "$$(wc -c < /run/lab-db/password)" -eq 64
+        fi
+        chmod 0444 /run/lab-db/password
+        export POSTGRES_PASSWORD="$$(head -c 32 /dev/urandom | base64)"
+        exec docker-entrypoint.sh postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - pgkey:/run/lab-db
+      - ./scripts/init_postgres_lab.sql:/docker-entrypoint-initdb.d/10-lab.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "lab_writer", "-d", "episodes"]
+      interval: 3s
+      timeout: 4s
+      retries: 25
+  gridworker:
+    image: agentlabyrinth-postgres-lab-backend
+    build:
+      args:
+        POSTGRES_EXTRA: "1"
+    environment:
+      AGENTLABYRINTH_LAB_POSTGRES: "1"
+    volumes:
+      - pgkey:/run/lab-db:ro
+    depends_on:
+      labdb:
+        condition: service_healthy
+  api:
+    image: agentlabyrinth-postgres-lab-backend
+    environment:
+      AGENTLABYRINTH_LAB_POSTGRES: "1"
+    volumes:
+      - pgkey:/run/lab-db:ro
+    depends_on:
+      labdb:
+        condition: service_healthy
+volumes:
+  pgdata:
+  pgkey:

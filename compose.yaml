@@ -1,0 +1,66 @@
+name: agentlabyrinth-local
+
+x-backend: &backend
+  build:
+    context: .
+    target: backend
+  init: true
+
+services:
+  api:
+    <<: *backend
+    environment:
+      AGENTLABYRINTH_FAKE_GRIDWORLD_THREAD: "${AGENTLABYRINTH_FAKE_GRIDWORLD_THREAD:-0}"
+    # The other three processes join this network namespace. Only Web is published.
+    ports:
+      - "127.0.0.1:4173:4173"
+    volumes:
+      - runs:/app/artifacts
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/meta', timeout=5).close()"]
+      interval: 10s
+      timeout: 7s
+      retries: 6
+
+  toollab:
+    <<: *backend
+    network_mode: service:api
+    command: ["python", "-m", "packages.environments.tool_lab.mcp"]
+    volumes:
+      - runs:/app/artifacts
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8765),2).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+
+  gridworld:
+    <<: *backend
+    network_mode: service:api
+    command: ["python", "-m", "packages.environments.gridworld.mcp"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8766),2).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+
+  web:
+    build:
+      context: .
+      target: web
+    network_mode: service:api
+    depends_on:
+      api:
+        condition: service_healthy
+      toollab:
+        condition: service_healthy
+      gridworld:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/v1/meta').then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      timeout: 7s
+      retries: 6
+
+volumes:
+  runs:

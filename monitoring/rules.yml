@@ -1,0 +1,30 @@
+groups:
+  - name: lab-queues
+    rules:
+      - alert: QueueWaiting
+        expr: agentlabyrinth_oldest_wait_seconds > 10
+        for: 4s
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.queue }} 队列有任务等待超过 10 秒"
+      - alert: QueueFailure
+        expr: increase(agentlabyrinth_failed_total[1m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.queue }} 最近一分钟有任务失败或中断"
+      - alert: LabScrapeFailed
+        expr: up{job="agentlabyrinth"} == 0 or absent(up{job="agentlabyrinth"})
+        for: 6s
+        labels:
+          severity: critical
+        annotations:
+          summary: "无法采集实验服务的指标"
+      - alert: LabRedisUnavailable
+        expr: agentlabyrinth_redis_up == 0
+        for: 6s
+        labels:
+          severity: critical
+        annotations:
+          summary: "无法获取 Redis 重投计数"

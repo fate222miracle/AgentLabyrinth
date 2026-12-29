@@ -23,6 +23,10 @@ RuntimeBackend = Literal["handwritten", "langgraph", "pydantic_ai"]
 RuntimeStrategy = Literal["handwritten", "handwritten_recovery"]
 ToolCallMode = Literal["single", "serial"]
 GRIDWORLD_ENVIRONMENT_VERSION: Literal["gridworld-key-door-v1"] = "gridworld-key-door-v1"
+GRIDWORLD_ACTION_PROMPT_VERSION = "gridworld-action-only-v2"
+GRIDWORLD_GALLERY_TEXT_PROMPT_VERSION = "gridworld-action-only-v3"
+GRIDWORLD_GALLERY_STRUCTURED_PROMPT_VERSION = "gridworld-action-only-v4"
+GRIDWORLD_GALLERY_ACTION_PROMPT_VERSION = "gridworld-action-only-v5"
 
 
 class Contract(BaseModel):
@@ -61,8 +65,24 @@ class Budget(Contract):
     max_estimated_cost: Decimal = Field(default=Decimal("1"), gt=0, allow_inf_nan=False)
 
 
-RealProviderName = Literal["aihubmix", "deepseek", "jdcloud"]
-ProviderName = Literal["fake", RealProviderName]
+# Preserve the gateway in saved runs, even after the local credentials change.
+DEEPSEEK_MODEL_IDS = (
+    "deepseek-flash",
+    "jdcloud/deepseek-v4.1-flash-1214-a",
+    "jdcloud/deepseek-v4.1-flash-1214-b",
+    "jdcloud/DeepSeek-V4.1-Flash-1017-a",
+    "jdcloud/DeepSeek-V4.1-Flash-1017-b",
+)
+
+
+JDCLOUD_MODELS = {
+    "jdcloud/qwen-3.8-max": "千问 Qwen 3.8 Max",
+    "jdcloud/GLM-5.3-Flash-A": "GLM 5.3 Flash · A",
+    "jdcloud/gt-6-as-a": "GPT-6 Astra · A",
+    "jdcloud/gt-6-as-b": "GPT-6 Astra · B",
+    "jdcloud/cl-fa-5-1-b": "Claude Fable 5.1 · B",
+    "jdcloud/cl-fa-5-1-c": "Claude Fable 5.1 · C",
+}
 
 
 class ModelConfig(Contract):
@@ -70,7 +90,7 @@ class ModelConfig(Contract):
 
     schema_version: Literal["1.0", "1.1"] = "1.0"  # type: ignore[assignment]
     tool_call_mode: ToolCallMode | None = None
-    provider: ProviderName = "fake"
+    provider: Literal["fake", "aihubmix", "deepseek", "jdcloud"] = "fake"
     model: str = "fake-orders-v1"
     temperature: float = Field(default=0.0, ge=0, le=2)
     max_tokens: PositiveInt | None = None
@@ -80,6 +100,8 @@ class ModelConfig(Contract):
         """Bind explicit execution semantics to a model configuration revision."""
         if (self.tool_call_mode is not None) != (self.schema_version == "1.1"):
             raise ValueError("Tool call mode requires ModelConfig schema 1.1")
+        if (self.provider == "jdcloud") != (self.model in JDCLOUD_MODELS):
+            raise ValueError("Invalid JD Cloud route")
         return self
 
     @model_serializer(mode="wrap")
@@ -282,10 +304,29 @@ class TaskSpec(Contract):
 class RunConfig(Contract):
     """Configuration shared with Runtime via TraceRecorder."""
 
-    schema_version: Literal["1.0", "1.1"] = "1.1"  # type: ignore[assignment]
+    schema_version: Literal["1.0", "1.1", "1.2"] = "1.1"  # type: ignore[assignment]
     seed: int = 1
     environment_version: str = "tool-lab-m0-v1"
     runtime_version: str | None = None
+
+    tool_transport: Literal["mcp"] | None = None
+
+    @model_validator(mode="after")
+    def validate_transport(self) -> Self:
+        if (self.schema_version == "1.2") != (self.tool_transport == "mcp"):
+            raise ValueError("MCP transport requires RunConfig 1.2")
+        if self.tool_transport and (
+            self.environment_version != GRIDWORLD_ENVIRONMENT_VERSION or self.seed != 1
+        ):
+            raise ValueError("MCP transport requires the pinned GridWorld environment")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_transport(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        result: dict[str, object] = handler(self)
+        if self.tool_transport is None:
+            result.pop("tool_transport", None)
+        return result
 
 
 class TokenUsage(Contract):
@@ -407,6 +448,10 @@ class EventType(StrEnum):
     TOOL_STARTED = "TOOL_STARTED"
     TOOL_SUCCEEDED = "TOOL_SUCCEEDED"
     TOOL_FAILED = "TOOL_FAILED"
+    GRIDWORLD_MCP_ATTEMPT = "GRIDWORLD_MCP_ATTEMPT"
+    APPROVAL_PREPARED = "APPROVAL_PREPARED"
+    APPROVAL_REQUESTED = "APPROVAL_REQUESTED"
+    APPROVAL_RESOLVED = "APPROVAL_RESOLVED"
     PLAN_UPDATED = "PLAN_UPDATED"
     REFLECTION_PRODUCED = "REFLECTION_PRODUCED"
     REFLECTION_REJECTED = "REFLECTION_REJECTED"

@@ -1,10 +1,11 @@
+import type { EpisodeArtifact } from './apiContracts';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Background, BaseEdge, Controls, Handle, MarkerType, Position, ReactFlow, getBezierPath, getNodesBounds, getViewportForBounds, useReactFlow,
   type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { documentEvidence, flowFrames, flowPath, frameIndexAt, type FlowFrame } from './flowFrames';
 import { DocumentEvidence } from './DocumentEvidence';
-import { latestDeclaredPlan, type TraceStepEvent } from './traceSteps';
+import { explainFailure, latestDeclaredPlan, type TraceStepEvent } from './traceSteps';
 import { ReadableFields } from './ReadableFields';
 import { RunDelivery } from './RunDelivery';
 import './flowReplay.css';
@@ -85,9 +86,11 @@ function callLabel(call: Record<string, unknown>): string {
 }
 
 /** Read-only visual replay; playback controls never issue API requests. */
-export function McpFlowReplay({ events, environmentVersion, model, provider, finalState, termination, detail, evaluation, displayMode = 'replay',
-  eventIndex = 0, onSelectEvent }: {
+export function McpFlowReplay({ saved, events, environmentVersion, model, provider, finalState, termination, detail, evaluation, displayMode = 'replay',
+  eventIndex = 0, onSelectEvent, strategy, faultProfile }: {
+  strategy?: string; faultProfile?: unknown;
   events: TraceStepEvent[]; environmentVersion: string; model: string; provider?: string;
+  saved?: EpisodeArtifact | null;
   finalState: Record<string, unknown>; termination: string; detail: string;
   displayMode?: 'live' | 'completed' | 'replay';
   evaluation?: { success: boolean; reason: string };
@@ -152,11 +155,14 @@ export function McpFlowReplay({ events, environmentVersion, model, provider, fin
       arguments: null, feedback: [], stateChanges: [], tool: null, transport: 'unknown', failed: false,
       payload: events[eventIndex]?.payload ?? {} } : candidate;
   const isBfcl = environmentVersion.startsWith('bfcl-adapted');
+  const isGridWorld = environmentVersion === 'gridworld-key-door-v1';
   const isMcp = environmentVersion === 'tool-lab-mcp-v1';
   const isToolLab = isMcp || environmentVersion === 'tool-lab-m0-v1';
+  const showMcp = isMcp || isGridWorld && events.some(event => event.event_type === 'GRIDWORLD_MCP_ATTEMPT');
   const deliveryRequirement = isBfcl ? '提交符合题意的函数调用与参数。'
+    : isGridWorld ? '拾取钥匙、打开对应的门并抵达出口。'
     : isToolLab ? '提交任务结论，并引用实际获取的证据。' : '以任务说明及对应评测协议为准。';
-  const remoteFrame = isMcp && frame?.transport === 'mcp' && frame.tool
+  const remoteFrame = showMcp && frame?.transport === 'mcp' && frame.tool
     && (frame.phase === 'execute' || frame.phase === 'return');
   const networkArrow = remoteFrame && frame.failed ? '×' : remoteFrame && frame.phase === 'return' ? '←' : '→';
   const initialInput = savedRecord(events.find((event) => event.event_type === 'OBSERVATION_CREATED')?.payload.observation);
@@ -211,7 +217,8 @@ export function McpFlowReplay({ events, environmentVersion, model, provider, fin
   const nodes: VisualNode[] = path.map((node, i) => {
     const beat = node.frame;
     const row = Math.floor(i / columns), column = i % columns;
-    const status = beat.failed ? beat.phase === 'reject' ? '校验拒绝' : '已记录失败'
+    const status = beat.ruleRejected ? '动作被规则拒绝'
+      : beat.failed ? beat.phase === 'reject' ? '校验拒绝' : '已记录失败'
       : node.kind === 'model' ? beat.phase === 'request' ? '请求已发出' : '响应已记录'
         : node.kind === 'tool' ? beat.phase === 'choose' ? '已提议' : beat.phase === 'execute' ? isBfcl ? '记录提议' : '调用已开始' : isBfcl ? '提议已接收' : '结果已返回'
           : node.kind === 'finish' ? '已结束' : '输入已记录';
@@ -223,7 +230,7 @@ export function McpFlowReplay({ events, environmentVersion, model, provider, fin
         subtitle: node.kind === 'model' ? model : node.kind === 'task' ? '任务输入与初始观察' : node.kind === 'finish' ? isBfcl && hasRecordedCall ? callLabel(recordedCall) : recordedAnswer ?? String(beat.payload.termination_reason ?? '终止原因未记录') : beat.tool === 'read_document' && typeof beat.arguments?.document_id === 'string' ? beat.arguments.document_id : beat.tool ?? '工具名未记录',
         kind: node.kind === 'tool' ? beat.tool ?? 'gateway' : node.kind, step: beat.step,
         status: beat.batchSize ? `同轮 ${beat.batchIndex}/${beat.batchSize} · ${status}` : status, active: activeNode === node.id,
-        complete: !beat.failed && ['respond', 'return', 'observe'].includes(beat.phase), failed: beat.failed, frameIndex: node.frameIndex,
+        complete: !beat.failed && !beat.ruleRejected && ['respond', 'return', 'observe'].includes(beat.phase), failed: beat.failed, frameIndex: node.frameIndex,
         transport: node.kind !== 'tool' || isBfcl ? '' : beat.phase === 'reject' ? '未执行' : beat.phase === 'choose' ? '待校验'
           : beat.transport === 'mcp' ? 'MCP HTTP' : beat.transport === 'local' ? '本地' : '传输未记录' } };
   });
@@ -241,15 +248,24 @@ export function McpFlowReplay({ events, environmentVersion, model, provider, fin
       {focused && <span>Esc 返回</span>}
       {focusError && <span role="status">{focusError}</span>}
     </div>
-    {!live && <RunDelivery state={finalState} environmentVersion={environmentVersion} termination={termination} detail={detail}
+    {!live && <RunDelivery saved={saved} state={finalState} environmentVersion={environmentVersion} termination={termination} detail={detail}
+      events={events} strategy={strategy} onLocate={following || !onSelectEvent ? undefined : event => {
+        setPlaying(false);
+        onSelectEvent(event, false);
+        requestAnimationFrame(() => {
+          inspector.current?.focus({ preventScroll: true });
+          inspector.current?.scrollIntoView({ block: 'center' });
+        });
+      }}
       evaluation={evaluation} provider={provider} replay={displayMode === 'replay'} />}
-    {isMcp && <div className="mcp-network" aria-label="MCP 网络链路">
+    {showMcp && <div className="mcp-network" aria-label="MCP 网络链路">
       <div className="mcp-network-heading"><strong>MCP 网络链路</strong><span aria-live="polite">{remoteFrame
-        ? `${frame.tool} · ${frame.phase === 'execute' ? '远程调用开始' : frame.failed ? '远程调用失败' : '远程结果已返回'}`
+        ? `${frame.tool} · ${typeof frame.payload.attempt === 'number' ? `第 ${frame.payload.attempt} 次远程确认` : frame.phase === 'execute' ? '远程调用开始' : frame.failed ? '远程调用失败' : '远程结果已返回'}`
         : frame.transport === 'local' ? '当前工具在平台本地执行' : '回放到远程工具步骤时显示调用状态'}</span></div>
       <div className={`mcp-network-path ${remoteFrame ? frame.failed ? 'failed' : 'active' : ''}`}>
         <div><small>平台进程</small><strong>MCP Client</strong></div><span aria-hidden="true">{networkArrow}</span>
-        <div><small>Streamable HTTP</small><strong>127.0.0.1:8765/mcp</strong></div><span aria-hidden="true">{networkArrow}</span>
+        <div><small>Streamable HTTP</small><strong>{isGridWorld ? '127.0.0.1:8766/mcp' : faultProfile === 'mcp_disconnect'
+          ? '故障注入 · 不可达端点' : faultProfile === 'none' ? '本机工具服务' : '端点未记录'}</strong></div><span aria-hidden="true">{networkArrow}</span>
         <div><small>独立进程</small><strong>MCP Server</strong></div>
       </div>
       <p>按已保存的工具调用与结果展示；Trace 未记录协议握手或 tools/list 报文。</p>
@@ -258,8 +274,8 @@ export function McpFlowReplay({ events, environmentVersion, model, provider, fin
     <div className={`flow-bookend input ${frame.phase === 'observe' ? 'current' : ''}`} aria-label="最初输入">
       <span className="flow-input-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M6 4h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 2-2Z" /><path d="M8 9h8M8 13h5" /></svg></span>
       <div><span className="flow-bookend-label">{isBfcl ? 'BFCL 原题' : '这次要做什么'}</span>
-        <p>{typeof initialInput.description === 'string' ? initialInput.description : typeof initialInput.question === 'string' ? initialInput.question : '此记录未保存输入描述'}</p>
-        <span className="flow-bookend-meta">交付要求：{deliveryRequirement}</span>
+        <p>{isGridWorld ? deliveryRequirement : typeof initialInput.description === 'string' ? initialInput.description : typeof initialInput.question === 'string' ? initialInput.question : '此记录未保存输入描述'}</p>
+        {!isGridWorld && <span className="flow-bookend-meta">交付要求：{deliveryRequirement}</span>}
         {inputContext.length > 0 && <div className="flow-input-context">{inputContext.map((item) => <span key={item.label}>{item.label}<strong>{item.value}</strong></span>)}</div>}
       </div>
     </div></details>
@@ -283,7 +299,7 @@ export function McpFlowReplay({ events, environmentVersion, model, provider, fin
     <div className="flow-sidebar">
     <aside ref={inspector} className={`flow-inspector ${frame.failed ? 'failed' : ''}`} aria-label="当前阶段摘要" tabIndex={0}>
       <span className="story-section-label">Step {frame.step} · 当前行动与反馈</span>
-      <h3>{phaseLabels[frame.phase]}</h3>
+      <h3>{frame.ruleRejected ? '动作被规则拒绝' : phaseLabels[frame.phase]}</h3>
       <span className={`flow-inspector-status ${frame.failed ? 'failed' : ''}`}>{frame.failed ? '此阶段已记录异常' : live ? '已收到的实时事件' : '已保存事件 · 只读'}</span>
       {frame.tool && <p className="story-tool-name">{frame.tool}</p>}
       {frame.phase === 'request' && <p>已记录模型请求，等待响应；不显示模型内部思考或推测进度。</p>}
@@ -301,7 +317,7 @@ export function McpFlowReplay({ events, environmentVersion, model, provider, fin
       {frame.phase === 'reject' && <section><h4>校验未通过 · 工具未执行</h4>
         <ReadableFields entries={['error_code', 'message', 'arguments_valid', 'permitted']
           .filter((key) => key in frame.payload).map((key) => [key, frame.payload[key]])} /></section>}
-      {frame.feedback.length > 0 && <section><h4>{frame.failed ? '失败反馈' : isBfcl ? '调用记录反馈' : '工具返回'}</h4>
+      {frame.feedback.length > 0 && <section><h4>{frame.ruleRejected ? '规则反馈' : frame.failed ? '失败反馈' : isBfcl ? '调用记录反馈' : '工具返回'}</h4>
         {hasDocuments && !frame.failed && frame.tool === 'read_document' && typeof returnedDocument.content === 'string' && returnedDocument.content.length > 0
           ? <><ReadableFields entries={Object.entries(returnedDocument).filter(([key]) => ['document_id', 'title', 'evidence_id'].includes(key))} />
             <p className="flow-inspector-note">正文已返回，完整内容见关联资料。</p></>
@@ -316,7 +332,11 @@ export function McpFlowReplay({ events, environmentVersion, model, provider, fin
         {hasRecordedCall && <ReadableFields entries={Object.entries(savedRecord(recordedCall.arguments))} />}
         <p>当前 BFCL 子集只评测函数选择与参数，不执行函数；未产生数值计算结果或其他函数执行结果。</p>
       </section>}
-      {!isBfcl && frame.phase === 'finish' && <section><h4>本次提交的答案与证据</h4>
+      {isGridWorld && frame.phase === 'finish' && <section><h4>迷宫运行结果</h4>
+        <p>{frame.payload.success === true ? '已抵达出口' : typeof frame.payload.detail === 'string' && frame.payload.detail
+          ? explainFailure(frame.payload.detail, environmentVersion, saved) : '未通关'}</p>
+      </section>}
+      {!isBfcl && !isGridWorld && frame.phase === 'finish' && <section><h4>本次提交的答案与证据</h4>
         {recordedAnswer !== null ? <ReadableFields entries={Object.entries(recordedSubmission)} />
           : <p>当前轨迹未保存已提交的答案。</p>}
       </section>}

@@ -6,6 +6,7 @@ from typing import Literal, cast
 from unittest.mock import patch
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import JsonValue, ValidationError
 
 from apps.api.schemas import CreateEpisodeRequest, CreateExperimentRequest
@@ -113,7 +114,7 @@ def test_search_rejects_invalid_requests_and_protocols(tmp_path: Path) -> None:
             )
         )
         assert result.error is not None
-    with pytest.raises(ValueError, match="protocol"):
+    with pytest.raises(ToolError, match="protocol"):
         mcp.search_documents(task.name, "x", 1, "unknown")  # type: ignore[arg-type]
     with pytest.raises(ValidationError):
         CreateEpisodeRequest(schema_version="1.5", provider="fake", model="fake")

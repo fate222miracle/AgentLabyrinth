@@ -5,7 +5,9 @@ import json
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
+from time import sleep
 from uuid import UUID, uuid4
 
 from pydantic import JsonValue
@@ -62,11 +64,18 @@ class JsonTraceRecorder:
     ) -> None:
         self._episode_id = episode_id or uuid4()
         self._run_config = run_config.model_copy(deep=True)
-        if any(event.episode_id != self._episode_id for event in events):
+        self.validate_history(self._episode_id, events)
+        self._events: list[TraceEvent] = [event.model_copy(deep=True) for event in events]
+        self._on_event = on_event
+
+    @staticmethod
+    def validate_history(episode_id: UUID, events: tuple[TraceEvent, ...]) -> None:
+        """Check a saved chain without allocating a second copy of every event."""
+        if any(event.episode_id != episode_id for event in events):
             raise ValueError("Foreign episode event in checkpoint")
         if any(
             current.parent_event_id != previous.event_id or current.step_index < previous.step_index
-            for previous, current in zip(events, events[1:], strict=False)
+            for previous, current in pairwise(events)
         ):
             raise ValueError("Invalid checkpoint Trace chain")
         if events and (
@@ -75,8 +84,6 @@ class JsonTraceRecorder:
             or any(event.event_type == EventType.EPISODE_FINISHED for event in events)
         ):
             raise ValueError("Checkpoint must contain an unfinished episode")
-        self._events: list[TraceEvent] = [event.model_copy(deep=True) for event in events]
-        self._on_event = on_event
 
     @property
     def episode_id(self) -> UUID:
@@ -91,7 +98,12 @@ class JsonTraceRecorder:
     @property
     def events(self) -> tuple[TraceEvent, ...]:
         """Return independent event snapshots in insertion order."""
-        return tuple(event.model_copy(deep=True) for event in self._events)
+        return self.events_since(0)
+
+    def events_since(self, offset: int) -> tuple[TraceEvent, ...]:
+        """Copy only the unpublished suffix of this append-only stream."""
+        events = self._events[offset:] if offset else self._events
+        return tuple(event.model_copy(deep=True) for event in events)
 
     def record(
         self,
@@ -152,7 +164,16 @@ def write_text_atomically(path: Path, content: str) -> None:
             output.write(content)
             output.flush()
             os.fsync(output.fileno())
-        os.replace(temporary, path)
+        for attempt in range(4):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError as exc:
+                # Windows readers can briefly hold a handle without FILE_SHARE_DELETE.
+                # Retry only publication of this already-written file, never a business action.
+                if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 3:
+                    raise
+                sleep(0.01 * (attempt + 1))
     finally:
         temporary.unlink(missing_ok=True)
 

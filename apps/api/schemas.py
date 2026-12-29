@@ -15,19 +15,19 @@ from packages.application.review import (
     ReviewVerdict,
 )
 from packages.domain.models import (
+    DEEPSEEK_MODEL_IDS,
+    JDCLOUD_MODELS,
     ContextPolicy,
     EpisodeArtifact,
     PlanningConfig,
-    ProviderName,
-    RealProviderName,
     ReflectionConfig,
     RuntimeBackend,
     RuntimeStrategy,
     TerminationReason,
     ToolCallMode,
+    TraceEvent,
 )
-from packages.environments.gridworld.environment import GRID_LAYOUTS, SOURCE_TOKEN_BUDGET
-from packages.providers.deepseek import DEEPSEEK_MODEL, JDCLOUD_MODEL
+from packages.environments.gridworld.environment import GRID_LAYOUTS, SOURCE_TOKEN_BUDGET, TASK_NAME
 
 ALLOWED_AIHUBMIX_MODELS: set[str] = {
     "coding-minimax-m2.7-free",
@@ -69,7 +69,7 @@ class ModelOption(BaseModel):
 
     id: str
     name: str
-    provider: ProviderName
+    provider: Literal["fake", "aihubmix", "deepseek", "jdcloud"]
     is_default: bool = False
     is_experimental: bool = False
     notes: str = ""
@@ -94,7 +94,11 @@ class TaskOption(BaseModel):
     supports_mcp: bool = False
     supports_planning: bool = False
     supports_reflection: bool = False
+    execution_mode: Literal["interactive"] | None = None
     allowed_model_ids: list[str] | None = None
+
+
+CatalogIssue = Literal["local_models", "bfcl_adapted", "bfcl_java_adapted"]
 
 
 class MetaResponse(BaseModel):
@@ -109,6 +113,7 @@ class MetaResponse(BaseModel):
     default_model: str
     default_task: str
     model_catalog_status: Literal["live", "unavailable", "static"] = "static"
+    catalog_issues: list[CatalogIssue] = Field(default_factory=list)
 
 
 class CreateEpisodeRequest(BaseModel):
@@ -116,10 +121,12 @@ class CreateEpisodeRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8"] = "1.3"
+    schema_version: Literal[
+        "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9"
+    ] = "1.3"
     tool_call_mode: ToolCallMode | None = None
     request_id: UUID = Field(default_factory=uuid4)
-    provider: ProviderName
+    provider: Literal["fake", "aihubmix", "deepseek", "jdcloud"]
     model: str
     scenario: (
         Literal[
@@ -150,10 +157,24 @@ class CreateEpisodeRequest(BaseModel):
     @model_validator(mode="after")
     def context_revision(self) -> "CreateEpisodeRequest":
         """Keep explicit context and planning configuration out of legacy requests."""
+        if (self.provider == "jdcloud") != (self.model in JDCLOUD_MODELS):
+            raise ValueError("Invalid JD Cloud route")
+        if self.provider == "jdcloud" and self.scenario is not None:
+            raise ValueError("JD Cloud requires a real run")
+        mcp_gridworld = self.suite == "gridworld" and self.tool_transport == "mcp"
+        if (self.schema_version == "1.9") != mcp_gridworld:
+            raise ValueError("GridWorld MCP requires Episode request revision 1.9")
+        if mcp_gridworld and self.task_id != TASK_NAME:
+            raise ValueError("GridWorld MCP supports the fixed tutorial only")
         if self.schema_version in ("1.4", "1.5"):
             if self.tool_call_mode is None:
                 raise ValueError("Tool call mode requires Episode request revision 1.4")
-        elif self.tool_call_mode is not None and self.schema_version not in ("1.6", "1.7", "1.8"):
+        elif self.tool_call_mode is not None and self.schema_version not in (
+            "1.6",
+            "1.7",
+            "1.8",
+            "1.9",
+        ):
             raise ValueError("Tool call mode requires Episode request revision 1.4")
         if self.context_policy is not None and self.schema_version not in (
             "1.3",
@@ -189,7 +210,6 @@ class CreateEpisodeRequest(BaseModel):
                 and self.max_execution_time_ms in (None, 300000)
                 and self.runtime_backend == "handwritten"
                 and self.runtime_strategy == "handwritten"
-                and self.tool_transport == "local"
                 and self.fault_profile == "none"
                 and self.tool_call_mode in (None, "single")
                 and self.context_policy is None
@@ -204,8 +224,8 @@ class CreateEpisodeRequest(BaseModel):
             real_configuration = (
                 (
                     (self.provider == "aihubmix" and self.model in GRIDWORLD_ALLOWED_MODEL_IDS)
-                    or (self.provider == "deepseek" and self.model == DEEPSEEK_MODEL)
-                    or (self.provider == "jdcloud" and self.model == JDCLOUD_MODEL)
+                    or (self.provider == "deepseek" and self.model in DEEPSEEK_MODEL_IDS)
+                    or self.provider == "jdcloud"
                 )
                 and self.scenario is None
                 and self.token_budget is None
@@ -215,6 +235,32 @@ class CreateEpisodeRequest(BaseModel):
                     "GridWorld supports only its fixed Fake or approved real configuration"
                 )
         return self
+
+
+class GridWorldExecution(BaseModel):
+    episode_id: UUID
+    task_id: Literal["key-door-001-v1"] = "key-door-001-v1"
+    status: Literal["running", "interrupted", "completed"]
+    events: tuple[TraceEvent, ...]
+    artifact: EpisodeArtifact | None = None
+
+
+class GridWorldExecutionView(GridWorldExecution):
+    schema_version: Literal["1.1"] = "1.1"
+
+
+class GridWorldRealExecutionView(GridWorldExecution):
+    schema_version: Literal["1.2"] = "1.2"
+    provider: Literal["aihubmix", "deepseek", "jdcloud"] = "aihubmix"
+    model: str
+    can_resume: bool
+
+
+class GridWorldMCPInterrupted(BaseModel):
+    schema_version: Literal["1.0"] = "1.0"
+    request_id: UUID
+    episode_id: UUID
+    reason: Literal["GRIDWORLD_MCP_UNAVAILABLE"] = "GRIDWORLD_MCP_UNAVAILABLE"
 
 
 class EpisodeResponse(BaseModel):
@@ -235,7 +281,7 @@ class GridWorldComparisonRow(BaseModel):
     task_version: str
     seed: int
     model_id: str
-    provider: ProviderName
+    provider: Literal["fake", "aihubmix", "deepseek", "jdcloud"]
     context_rounds: int | None
     max_steps: int
     token_budget: int
@@ -291,7 +337,7 @@ class CreateEpisodeReviewRequest(BaseModel):
     request_id: UUID = Field(default_factory=uuid4)
     episode_id: UUID
     method: Literal["human", "llm_judge"]
-    judge_provider: RealProviderName | None = None
+    judge_provider: Literal["aihubmix", "deepseek"] | None = None
     judge_model: str | None = Field(default=None, min_length=1, max_length=200)
     human: HumanReviewInput | None = None
     judge_scenario: Literal["success", "invalid_json", "bad_reference", "provider_error"] | None = (
@@ -360,7 +406,7 @@ class CreateExperimentRequest(BaseModel):
     ] = "1.5"
     tool_call_mode: ToolCallMode | None = None
     request_id: UUID = Field(default_factory=uuid4)
-    provider: ProviderName
+    provider: Literal["fake", "aihubmix", "deepseek"]
     model: str
     scenario: (
         Literal[

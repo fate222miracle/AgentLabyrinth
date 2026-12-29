@@ -135,14 +135,18 @@ test('GridWorld Fake live runs expose arrived state and history replay never pos
   });
 });
 
-for (const [taskId, provider] of [
-  ['key-door-001-v1', 'aihubmix'], ['key-door-002-v1', 'aihubmix'],
-  ['key-door-001-v1', 'deepseek'], ['key-door-002-v1', 'deepseek'],
+for (const [taskId, oldBackend, modelProvider] of [
+  ['key-door-001-v1', false, 'aihubmix'],
+  ['key-door-002-v1', false, 'aihubmix'],
+  ['key-door-001-v1', true, 'aihubmix'],
+  ['key-door-001-v1', false, 'deepseek'],
+  ['key-door-002-v1', false, 'deepseek'],
 ] as const) {
-  test(`GridWorld sends one real request using the frozen budget for ${taskId} (${provider})`, async ({ page }) => {
+  test(`GridWorld sends one real ${modelProvider} request using the frozen budget for ${taskId}${oldBackend ? ' on older backend' : ''}`, async ({ page }) => {
     const gallery = taskId === 'key-door-002-v1';
-    const modelId = provider === 'deepseek' ? 'deepseek-flash' : 'coding-glm-5.3-free';
-    const modelName = provider === 'deepseek' ? 'DeepSeek Flash · 官方按量计费' : 'Coding GLM 5.3 Free';
+    const useMcp = !gallery && !oldBackend;
+    const modelId = modelProvider === 'deepseek' ? 'deepseek-flash' : 'coding-glm-5.3-free';
+    const modelName = modelProvider === 'deepseek' ? 'DeepSeek Flash · 官方按量计费' : 'Coding GLM 5.3 Free';
     let capturedRequest: Record<string, unknown> | undefined;
     const writes: string[] = [];
     page.on('request', request => {
@@ -159,7 +163,7 @@ for (const [taskId, provider] of [
       metadata.models.push({
         id: modelId,
         name: modelName,
-        provider,
+        provider: modelProvider,
         is_default: false,
         is_experimental: true,
         notes: 'E2E metadata substitute',
@@ -168,6 +172,7 @@ for (const [taskId, provider] of [
       const gridworld = metadata.tasks.find(task => task.id === taskId);
       if (!gridworld) throw new Error('GridWorld task missing from metadata');
       gridworld.allowed_model_ids = [modelId];
+      if (oldBackend) gridworld.supports_mcp = false;
       await route.fulfill({ response, json: metadata });
     });
     await page.route('**/api/v1/episodes/stream', async route => {
@@ -192,7 +197,13 @@ for (const [taskId, provider] of [
     await expect(page.locator('#gridworld-scenario')).toBeVisible();
     await page.locator('#model-select').selectOption(modelId);
     await expect(page.locator('#gridworld-scenario')).toHaveCount(0);
-    await expect(page.locator('#single-stage-controls')).toContainText(modelName);
+    const transport = page.getByLabel('动作执行方式', { exact: true });
+    if (!useMcp) await expect(transport).toBeDisabled();
+    else {
+      await transport.selectOption('mcp');
+      await expect(page.locator('#single-stage-controls')).toContainText('MCP HTTP');
+    }
+    await expect(page.getByText(`${modelName} · 实验性真实运行`, { exact: true })).toBeVisible();
     await expect(page.getByText(/每次最多 2,048 输出 Token、累计输入 \+ 输出 160,000 Token/)).toBeVisible();
     if (gallery) await expect(page.getByRole('button', { name: /回廊档案室/ })).toContainText('最多 24 步');
     await expect(page.locator('#single-stage-controls')).toContainText(gallery ? '最多 24 轮' : '最多 16 轮');
@@ -203,8 +214,9 @@ for (const [taskId, provider] of [
     await expect.poll(() => capturedRequest).toBeDefined();
     expect(writes).toEqual(['POST']);
     expect(capturedRequest).toMatchObject({
-      schema_version: '1.3',
-      provider,
+      schema_version: useMcp ? '1.9' : '1.3',
+      tool_transport: useMcp ? 'mcp' : 'local',
+      provider: modelProvider,
       model: modelId,
       scenario: null,
       task_id: taskId,
@@ -216,5 +228,7 @@ for (const [taskId, provider] of [
       runtime_strategy: 'handwritten',
     });
     expect(capturedRequest).not.toHaveProperty('tool_call_mode');
+    await expect(page.getByText(/运行未开始/)).toBeVisible();
+    await expect(page.getByText('连接中断，尚未收到运行 ID', { exact: true })).toHaveCount(0);
   });
 }

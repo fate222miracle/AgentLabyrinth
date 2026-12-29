@@ -19,7 +19,11 @@ from pydantic import (
 )
 
 from packages.domain.models import (
+    GRIDWORLD_ACTION_PROMPT_VERSION,
     GRIDWORLD_ENVIRONMENT_VERSION,
+    GRIDWORLD_GALLERY_ACTION_PROMPT_VERSION,
+    GRIDWORLD_GALLERY_STRUCTURED_PROMPT_VERSION,
+    GRIDWORLD_GALLERY_TEXT_PROMPT_VERSION,
     AgentSpec,
     ContextPolicy,
     EpisodeResult,
@@ -45,22 +49,60 @@ from packages.domain.ports import (
     ToolValidator,
     TraceRecorder,
 )
+from packages.environments.gridworld.mcp_environment import MCPGridWorldEnvironment
 from packages.runtime.context import ContextHistoryError, _json_bytes, project_context
 from packages.runtime.handwritten.budget import BudgetState, BudgetTracker
 from packages.tools.registry import DefaultToolValidator, ToolRegistry, ValidationResult
 
-NextNode = Literal["model", "reflect", "validate", "execute", "end"]
+NextNode = Literal["model", "reflect", "validate", "execute", "approval", "gridworld_mcp", "end"]
 
 PLANNING_TOOL = "update_plan"
 REFLECTION_KEY = "_agentlabyrinth_reflection"
+GRIDWORLD_STRUCTURED_PROMPTS = {
+    GRIDWORLD_GALLERY_STRUCTURED_PROMPT_VERSION,
+    GRIDWORLD_GALLERY_ACTION_PROMPT_VERSION,
+}
+
+
+def _unique_action_fields(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate JSON action field")
+    return fields
+
+
+def _structured_gridworld_action(text: str, call_id: str) -> ToolCall | None:
+    try:
+        fields = json.loads(text, object_pairs_hook=_unique_action_fields)
+        if not isinstance(fields, dict) or set(fields) != {"name", "arguments"}:
+            return None
+        return ToolCall.model_validate({"call_id": call_id, **fields}, strict=True)
+    except (ValueError, RecursionError):
+        return None
+
+
+class PendingApproval(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+    action: ToolCall
+    binding: dict[str, JsonValue]
+    phase: Literal["preparing", "waiting"] = "preparing"
+    expires_at: str | None = None
+
+
+class PendingGridWorldAction(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+    action: ToolCall
+    attempts: int = Field(default=0, ge=0, le=3)
 
 
 class SessionState(BaseModel):
     """Portable state saved only at a model boundary or after termination."""
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
-    schema_version: Literal["1.0", "1.1", "1.2", "1.3"] = "1.0"
-    next_node: Literal["model", "reflect", "execute", "end"]
+    schema_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"] = "1.0"
+    next_node: Literal["model", "reflect", "execute", "approval", "gridworld_mcp", "end"]
+    pending_gridworld_action: PendingGridWorldAction | None = None
+    pending_approval: PendingApproval | None = None
     pending_calls: tuple[ToolCall, ...] = ()
     messages: tuple[Message, ...]
     seen_call_ids: tuple[str, ...]
@@ -79,6 +121,26 @@ class SessionState(BaseModel):
     @model_validator(mode="after")
     def validate_pending(self) -> "SessionState":
         """Bind batch and plan revisions to their additive safe points."""
+        pending_mcp = self.pending_gridworld_action
+        if (pending_mcp is not None) != (self.next_node == "gridworld_mcp"):
+            raise ValueError("GridWorld MCP safe point must carry its pending action")
+        if pending_mcp is not None and (
+            self.schema_version != "1.5" or self.pending_calls or self.pending_approval is not None
+        ):
+            raise ValueError("GridWorld MCP requires isolated SessionState 1.5")
+        if self.pending_approval is not None and (
+            (self.pending_approval.phase == "waiting")
+            != (self.pending_approval.expires_at is not None)
+        ):
+            raise ValueError("Confirmed approval requires its fixed deadline")
+        if (self.pending_approval is not None) != (self.next_node == "approval"):
+            raise ValueError("Approval safe point must carry its pending action")
+        if self.pending_approval is not None and (
+            self.schema_version != "1.4" or self.pending_calls
+        ):
+            raise ValueError("Approval requires isolated SessionState 1.4")
+        if self.schema_version == "1.4" and (self.plan or self.reflection_used):
+            raise ValueError("Approval pilot does not support planning or reflection")
         if (self.pending_calls or self.next_node == "execute") and self.schema_version not in (
             "1.1",
             "1.2",
@@ -113,6 +175,10 @@ class SessionState(BaseModel):
     def serialize_state(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         """Keep original single-action and batch safe points unchanged."""
         result: dict[str, object] = handler(self)
+        if self.schema_version != "1.4":
+            result.pop("pending_approval", None)
+        if self.schema_version != "1.5":
+            result.pop("pending_gridworld_action", None)
         if self.schema_version == "1.0":
             result.pop("pending_calls", None)
         if not self.plan:
@@ -130,6 +196,14 @@ class SessionState(BaseModel):
 
 class CheckpointFailure(RuntimeError):
     """A failed durable write must abort instead of yielding a false completed run."""
+
+
+class EpisodeSuspended(RuntimeError):
+    """A durably saved wait, never a final runtime failure."""
+
+    def __init__(self, state: SessionState) -> None:
+        self.state = state
+        super().__init__("Episode awaiting explicit continuation")
 
 
 class ResumableRuntime(Protocol):
@@ -163,11 +237,24 @@ class EpisodeSession:
         self.agent, self.task = agent, task
         self.environment, self.recorder, self.provider = environment, recorder, provider
         self.is_gridworld = recorder.run_config.environment_version == GRIDWORLD_ENVIRONMENT_VERSION
+        self.gridworld_mcp = recorder.run_config.tool_transport == "mcp"
+        self.gridworld_text_correction_limit = 0
+        if self.is_gridworld and agent.model.provider == "aihubmix":
+            self.gridworld_text_correction_limit = {
+                GRIDWORLD_ACTION_PROMPT_VERSION: 1,
+                GRIDWORLD_GALLERY_TEXT_PROMPT_VERSION: 3,
+                GRIDWORLD_GALLERY_STRUCTURED_PROMPT_VERSION: 3,
+                GRIDWORLD_GALLERY_ACTION_PROMPT_VERSION: 3,
+            }.get(agent.prompt_version, 0)
         simulated = agent.model.provider == "fake"
-        self.unknown_price_version = {
-            "deepseek": "deepseek-official-unverified",
-            "jdcloud": "jdcloud-unverified",
-        }.get(agent.model.provider, "aihubmix-free-unverified")
+        self.unknown_price_version = (
+            "jdcloud-unverified"
+            if agent.model.provider in ("deepseek", "jdcloud")
+            and agent.model.model.startswith("jdcloud/")
+            else "deepseek-official-unverified"
+            if agent.model.provider == "deepseek"
+            else "aihubmix-free-unverified"
+        )
         self.budget = BudgetTracker(
             agent.budget,
             task,
@@ -186,6 +273,9 @@ class EpisodeSession:
         self._last_success: tuple[str, str, tuple[str, ...], UUID] | None = None
         self.action: ToolCall | None = None
         self.batch_calls: tuple[ToolCall, ...] = ()
+        self.pending_gridworld_action: PendingGridWorldAction | None = None
+        self.pending_approval: PendingApproval | None = None
+        self.saved_state: SessionState | None = None
         self.pending_calls: list[ToolCall] = []
         self.seen_call_ids: set[str] = set()
         self.retried = False
@@ -228,14 +318,18 @@ class EpisodeSession:
     def checkpoint(self, next_node: NextNode, save: Callable[[SessionState], None] | None) -> None:
         """Persist only after a complete observation or tool/model outcome."""
         if save is None or (
-            next_node not in ("model", "end")
+            next_node not in ("model", "end", "approval", "gridworld_mcp")
             and next_node != "reflect"
             and not (next_node == "execute" and self.pending_calls)
         ):
             return
         state = SessionState(
             schema_version=(
-                "1.3"
+                "1.5"
+                if self.gridworld_mcp
+                else "1.4"
+                if self.pending_approval
+                else "1.3"
                 if self.reflection_enabled
                 else "1.2"
                 if self.plan
@@ -244,6 +338,8 @@ class EpisodeSession:
                 else "1.0"
             ),
             next_node=next_node,
+            pending_gridworld_action=self.pending_gridworld_action,
+            pending_approval=self.pending_approval,
             pending_calls=tuple(self.pending_calls),
             messages=tuple(self.messages),
             seen_call_ids=tuple(sorted(self.seen_call_ids)),
@@ -261,6 +357,7 @@ class EpisodeSession:
         )
         try:
             save(state)
+            self.saved_state = state
         except Exception as exc:
             raise CheckpointFailure("Could not persist episode checkpoint") from exc
 
@@ -270,6 +367,8 @@ class EpisodeSession:
             raise ValueError("Saved plan requires a planning agent")
         if state.schema_version == "1.3" and not self.reflection_enabled:
             raise ValueError("Saved reflection requires a reflection agent")
+        if self.gridworld_mcp != (state.schema_version == "1.5"):
+            raise ValueError("GridWorld MCP checkpoint revision does not match its transport")
         self._restore_plan(state)
         self.environment.reset(self.task, self.recorder.run_config.seed)
         self.environment.restore(state.last_state)
@@ -292,6 +391,15 @@ class EpisodeSession:
         if len(self.seen_call_ids) != len(state.seen_call_ids):
             raise ValueError("Duplicate tool call ID in checkpoint")
         self.retried = state.retried
+        self.pending_gridworld_action = state.pending_gridworld_action
+        if self.gridworld_mcp:
+            self._restore_gridworld_mcp(state)
+        self.pending_approval = state.pending_approval
+        if self.pending_approval is not None:
+            self.action = self.pending_approval.action
+            expected = self.environment.prepare_approval(self.action, self.recorder.episode_id)  # type: ignore[attr-defined]
+            if expected != self.pending_approval.binding:
+                raise ValueError("Saved approval binding mismatch")
         self.pending_calls = list(state.pending_calls)
         if self.pending_calls and state.next_node == "execute":
             self._restore_batch(state)
@@ -304,6 +412,60 @@ class EpisodeSession:
         self.parent_event_id = events[-1].event_id if events else None
         self._restore_reflection()
         return state.next_node
+
+    def _restore_gridworld_mcp(self, state: SessionState) -> None:
+        """Check the confirmed prefix and pending call against the persisted Trace."""
+        events = self.recorder.events
+        proposals = {
+            event.payload.get("call_id"): event.payload
+            for event in events
+            if event.event_type == EventType.TOOL_CALL_PROPOSED
+            and isinstance(event.payload.get("call_id"), str)
+        }
+        confirmed: list[JsonValue] = []
+        for event in events:
+            if event.event_type != EventType.TOOL_SUCCEEDED:
+                continue
+            call_id = event.payload.get("call_id")
+            proposal = proposals.get(call_id) if isinstance(call_id, str) else None
+            if proposal is None:
+                raise ValueError("GridWorld MCP confirmation has no proposal")
+            confirmed.append(
+                ToolCall(
+                    call_id=str(call_id),
+                    name=str(proposal["name"]),
+                    arguments=self._validated_state(proposal["arguments"]),
+                ).model_dump(mode="json")
+            )
+        if confirmed != state.last_state.get("confirmed_actions"):
+            raise ValueError("GridWorld MCP confirmed actions differ from Trace")
+
+        pending = state.pending_gridworld_action
+        if pending is None:
+            return
+        action = pending.action
+        matching = [event for event in events if event.payload.get("call_id") == action.call_id]
+        attempts = [
+            event.payload
+            for event in matching
+            if event.event_type == EventType.GRIDWORLD_MCP_ATTEMPT
+        ]
+        if (
+            proposals.get(action.call_id)
+            != {"call_id": action.call_id, "name": action.name, "arguments": action.arguments}
+            or action.call_id not in self.seen_call_ids
+            or self._inspect(action).error_code is not None
+            or sum(event.event_type == EventType.TOOL_STARTED for event in matching) != 1
+            or any(event.event_type == EventType.TOOL_SUCCEEDED for event in matching)
+            or state.budget.tool_call_count != len(confirmed) + 1
+            or attempts
+            != [
+                {"call_id": action.call_id, "attempt": attempt, "confirmed_actions": len(confirmed)}
+                for attempt in range(1, pending.attempts + 1)
+            ]
+        ):
+            raise ValueError("GridWorld MCP pending action differs from Trace")
+        self.action = action
 
     @staticmethod
     def last_recorded_public_state(events: tuple[TraceEvent, ...]) -> dict[str, JsonValue] | None:
@@ -532,13 +694,44 @@ class EpisodeSession:
             EventType.OBSERVATION_CREATED,
             {"observation": obs.content, "initial_state": self.public_state_snapshot},
         )
+        instruction = "Use tools and follow their parameter descriptions exactly."
+        if self.is_gridworld and self.agent.prompt_version in {
+            "gridworld-action-only-v1",
+            GRIDWORLD_ACTION_PROMPT_VERSION,
+            GRIDWORLD_GALLERY_TEXT_PROMPT_VERSION,
+            *GRIDWORLD_STRUCTURED_PROMPTS,
+        }:
+            instruction = (
+                "Return exactly one tool call per turn and follow its parameter schema. "
+                "Use the latest observation to choose the next legal action. "
+                "Picking up the key or opening the door does not finish the run. "
+                "Continue exploring or moving until you enter the exit. "
+                "The environment ends the run automatically when you enter the exit. "
+                "Return an action rather than a text answer, even if the exit is not yet visible."
+            )
+        if self.is_gridworld and self.agent.prompt_version in {
+            GRIDWORLD_GALLERY_TEXT_PROMPT_VERSION,
+            *GRIDWORLD_STRUCTURED_PROMPTS,
+        }:
+            instruction += (
+                ' A tool result saying "Action completed." confirms only the last action. '
+                "Use the latest world position and known cells to decide what to do next."
+            )
+        if self.agent.prompt_version == "order-note-approval-real-v1":
+            instruction = (
+                "Return exactly one tool call per turn. First call query_records with "
+                '{"table":"orders","filters":{"order_id":"ORD-DEMO-001"}}. '
+                "After confirming that order in the result, call propose_order_note with "
+                '{"note":"订单资料已核对"}. The system pauses for a human decision. '
+                "Do not submit a text answer or claim the note was already written."
+            )
         self.messages = [
             Message(
                 role="system",
                 content={
                     "task": self.task.description,
                     "constraints": list(self.task.constraints),
-                    "instruction": "Use tools and follow their parameter descriptions exactly.",
+                    "instruction": instruction,
                 },
             ),
             Message(role="user", content=obs.content),
@@ -734,6 +927,105 @@ class EpisodeSession:
             payload = {"messages_count": len(model_messages), "context": projection.diagnostics}
         else:
             model_messages = [message.model_copy(deep=True) for message in self.messages]
+        # Use saved responses to bound correction requests across checkpoints.
+        events = self.recorder.events if self.gridworld_text_correction_limit else ()
+        recover_truncation = (
+            self.is_gridworld
+            and self.agent.model.provider == "aihubmix"
+            and self.agent.prompt_version == GRIDWORLD_GALLERY_ACTION_PROMPT_VERSION
+        )
+        non_actions = [
+            event
+            for event in events
+            if event.event_type == EventType.MODEL_RESPONDED
+            and (
+                event.payload.get("action_kind") == "final_answer"
+                or (recover_truncation and event.payload.get("error_code") == "OUTPUT_TRUNCATED")
+            )
+        ]
+        gallery_correction = self.agent.prompt_version in {
+            GRIDWORLD_GALLERY_TEXT_PROMPT_VERSION,
+            *GRIDWORLD_STRUCTURED_PROMPTS,
+        }
+        structured = bool(non_actions) and self.agent.prompt_version in GRIDWORLD_STRUCTURED_PROMPTS
+        can_correct = len(non_actions) < self.gridworld_text_correction_limit
+        tools = self._available_tools()
+        last_event = next(
+            (
+                event
+                for event in reversed(events)
+                if not gallery_correction or event.event_type != EventType.EPISODE_RESUMED
+            ),
+            None,
+        )
+        if structured:
+            instructions = model_messages[0].content
+            assert isinstance(instructions, dict)
+            model_messages = [
+                Message(
+                    role="system",
+                    content={
+                        **instructions,
+                        "instruction": (
+                            "Choose exactly one action using the latest public observation below. "
+                            "Return a single JSON object with exactly two keys: "
+                            "name (one of the enabled actions) and arguments (a JSON object "
+                            "matching its parameters). "
+                            "Use {} for movement, inspect and pickup. For use, pass the visible "
+                            "door's target_id. No markdown or surrounding text. "
+                            "A completed action only confirms that action. Keep acting until you "
+                            "reach the exit."
+                        ),
+                    },
+                ),
+                Message(
+                    role="user",
+                    content={
+                        "recent_observations": [
+                            message.content
+                            for message in model_messages
+                            if message.role in ("tool", "user")
+                        ],
+                        "enabled_actions": {
+                            tool.name: {
+                                "description": tool.description,
+                                "parameters": tool.parameters,
+                            }
+                            for tool in tools
+                        },
+                    },
+                ),
+            ]
+            tools = []
+            payload["action_mode"] = "structured_text"
+            if non_actions[-1] is last_event:
+                payload["action_correction"] = len(non_actions)
+        elif non_actions and non_actions[-1] is last_event:
+            correction = (
+                "The previous reply did not contain a tool call, so no action ran. "
+                "Use the latest observation and return exactly one available tool "
+                "call now. Do not reply in text."
+            )
+            if gallery_correction:
+                model_messages.append(
+                    Message(role="user", content={"action_correction": correction})
+                )
+                payload["messages_count"] = len(model_messages)
+                payload["action_correction"] = len(non_actions)
+            else:
+                instructions = model_messages[0].content
+                assert isinstance(instructions, dict)
+                model_messages[0] = model_messages[0].model_copy(
+                    update={"content": {**instructions, "action_correction": correction}}
+                )
+        if structured or (non_actions and non_actions[-1] is last_event):
+            payload["messages_count"] = len(model_messages)
+            diagnostics = payload.get("context")
+            if isinstance(diagnostics, dict):
+                diagnostics["visible_messages_count"] = len(model_messages)
+                diagnostics["input_messages_bytes"] = _json_bytes(
+                    [message.model_dump(mode="json") for message in model_messages]
+                )
         if self.planning_enabled and self.plan:
             # A declared plan is a claim; only real tool results count toward completion.
             overlay: dict[str, JsonValue] = {
@@ -802,9 +1094,7 @@ class EpisodeSession:
         deadline = asyncio.timeout(self.remaining_seconds())
         try:
             async with deadline:
-                response = await self.provider.generate(
-                    model_messages, self._available_tools(), self.agent.model
-                )
+                response = await self.provider.generate(model_messages, tools, self.agent.model)
         except TimeoutError:
             if not deadline.expired():
                 return self.stop(TerminationReason.RUNTIME_ERROR, "provider_error")
@@ -812,19 +1102,34 @@ class EpisodeSession:
         except ModelProviderError as exc:
             if exc.token_usage is not None:
                 cost = EstimatedCost(is_known=False, price_table_version=self.unknown_price_version)
-                self.budget.accrue_usage(exc.token_usage, cost)
+                allowed, reason, detail = self.budget.accrue_usage(exc.token_usage, cost)
                 self.record(
                     EventType.MODEL_RESPONDED,
                     {"action_kind": "rejected", "error_code": exc.code},
                     token_usage=exc.token_usage,
                     estimated_cost=cost,
                 )
+                if recover_truncation and exc.code == "OUTPUT_TRUNCATED" and can_correct:
+                    if self.time_exceeded():
+                        return self.stop_for_time()
+                    if not allowed:
+                        assert reason is not None and detail is not None
+                        return self.stop(reason, detail)
+                    return "model"
             if self.time_exceeded():
                 return self.stop_for_time(usage_unknown=True)
             return self.stop(TerminationReason.RUNTIME_ERROR, f"provider_error: {exc.code}")
         except Exception:
             return self.stop(TerminationReason.RUNTIME_ERROR, "provider_error")
 
+        action_source = {}
+        if structured and isinstance(response.action, FinalAnswer):
+            action = _structured_gridworld_action(
+                response.action.text, f"gridworld-structured-{self.budget.step_count}"
+            )
+            if action is not None:
+                response = response.model_copy(update={"action": action})
+                action_source = {"action_source": "structured_text"}
         allowed, reason, detail = self.budget.accrue_usage(
             response.token_usage, response.estimated_cost
         )
@@ -832,6 +1137,7 @@ class EpisodeSession:
             EventType.MODEL_RESPONDED,
             {
                 "action_kind": response.action.kind,
+                **action_source,
                 **(
                     {"tool_calls_count": len(response.action.calls), "execution": "serial"}
                     if isinstance(response.action, ToolCallBatch)
@@ -857,6 +1163,8 @@ class EpisodeSession:
                 reason or TerminationReason.TOKEN_BUDGET_EXCEEDED, detail or "token_budget_exceeded"
             )
         if isinstance(response.action, FinalAnswer):
+            if can_correct:
+                return "model"
             return self.stop(TerminationReason.FAILED, "missing_submission")
         if isinstance(response.action, ToolCallBatch):
             if self.agent.model.tool_call_mode != "serial":
@@ -869,11 +1177,13 @@ class EpisodeSession:
         return "validate"
 
     def _available_tools(self) -> list[ToolSchema]:
-        """Expose the plan-declaration tool only to planning agents."""
-        tools = self.environment.available_tools()
-        if self.planning_enabled:
-            return tools
-        return [tool for tool in tools if tool.name != PLANNING_TOOL]
+        """Advertise only schemas this task permits the model to call."""
+        allowed = set(self._allowed_tools())
+        return [
+            tool
+            for tool in self.environment.available_tools()
+            if tool.name in allowed and tool.risk_level != "FORBIDDEN"
+        ]
 
     def available_tools(self) -> list[ToolSchema]:
         """Expose the tools a model step may call so adapters mirror, never filter, this set."""
@@ -1069,31 +1379,195 @@ class EpisodeSession:
         self.messages.append(Message(role="assistant", tool_calls=self.batch_calls))
         return "execute"
 
-    async def execute(self) -> NextNode:
-        """Run one validated tool through Environment/Executor, then append its feedback."""
+    async def execute_approval(self, save: Callable[[SessionState], None] | None) -> NextNode:
+        """Persist intent before RPC, and suspend without finalizing when awaiting a person."""
+        if save is None:
+            raise CheckpointFailure("Approval requires durable checkpoints")
+        if self.pending_approval is None:
+            if self.time_exceeded():
+                return self.stop_for_time()
+            action = self.action
+            if action is None:
+                raise ValueError("Missing approval action")
+            allowed, reason, detail = self.budget.can_start_tool()
+            if not allowed:
+                return self.stop(
+                    reason or TerminationReason.MAX_STEPS, detail or "max_tool_calls_reached"
+                )
+            try:
+                binding = self.environment.prepare_approval(action, self.recorder.episode_id)  # type: ignore[attr-defined]
+            except ValueError:
+                return self.stop(TerminationReason.FAILED, "approval_precondition_failed")
+            self.budget.tool_call_count += 1
+            self.record(
+                EventType.TOOL_STARTED,
+                {"call_id": action.call_id, "name": action.name, "transport": "mcp"},
+            )
+            self.pending_approval = PendingApproval(action=action, binding=binding)
+            self.record(EventType.APPROVAL_PREPARED, binding)
+            self.checkpoint("approval", save)
+        pending = self.pending_approval
+        # No model calls on this path, including recovery after a lost RPC response.
+        calls: list[str] = []
+        try:
+            if self.time_exceeded():
+                self.pending_approval = None
+                return self.stop_for_time()
+            receipt, calls = await asyncio.to_thread(
+                self.environment.reconcile_approval,  # type: ignore[attr-defined]
+                pending.binding,
+            )
+            if receipt.get("status") not in ("pending", "approved", "rejected", "expired"):
+                raise ValueError("Invalid approval status")
+            if not isinstance(receipt.get("expires_at"), str):
+                raise ValueError("Missing approval deadline")
+            if pending.expires_at is not None and receipt["expires_at"] != pending.expires_at:
+                raise ValueError("Approval deadline changed")
+        except Exception:
+            self.record(
+                EventType.APPROVAL_REQUESTED,
+                {
+                    **pending.binding,
+                    "phase": pending.phase,
+                    "reconciliation": "unconfirmed",
+                    "max_mcp_requests": 2,
+                    "mcp_requests": cast(
+                        JsonValue, getattr(self.environment, "reconciliation_calls", [])
+                    ),
+                },
+            )
+            self.checkpoint("approval", save)
+            assert self.saved_state is not None
+            raise EpisodeSuspended(self.saved_state) from None
+        self.pending_approval = pending.model_copy(
+            update={"phase": "waiting", "expires_at": receipt["expires_at"]}
+        )
+        self.record(
+            EventType.APPROVAL_REQUESTED,
+            {
+                **pending.binding,
+                "status": receipt["status"],
+                "expires_at": receipt["expires_at"],
+                "mcp_requests": cast(JsonValue, calls),
+            },
+        )
+        self.checkpoint("approval", save)
+        if receipt["status"] == "pending":
+            assert self.saved_state is not None
+            raise EpisodeSuspended(self.saved_state)
+        if receipt["status"] not in ("approved", "rejected", "expired"):
+            raise ValueError("Invalid approval status")
+        self.environment.resolve_approval(receipt)  # type: ignore[attr-defined]
+        self.last_state = self._validated_state(self.environment.snapshot())
+        self.public_state_snapshot = self._validated_state(self.environment.public_state())
+        self.record(EventType.APPROVAL_RESOLVED, receipt)
+        self.record(
+            EventType.TOOL_SUCCEEDED,
+            {"call_id": pending.action.call_id, "observation": {"result": receipt}},
+        )
+        self.record(
+            EventType.ENVIRONMENT_UPDATED, {"done": True, "state": self.public_state_snapshot}
+        )
+        self.messages.extend(
+            (
+                Message(role="assistant", tool_calls=(pending.action,)),
+                Message(
+                    role="tool", content={"result": receipt}, tool_call_id=pending.action.call_id
+                ),
+            )
+        )
+        self.pending_approval = None
+        if receipt["status"] == "approved":
+            return self.stop(TerminationReason.SUCCESS, "approved_note_written")
+        return self.stop(TerminationReason.FAILED, "approval_" + str(receipt["status"]))
+
+    async def execute(self, save: Callable[[SessionState], None] | None = None) -> NextNode:
+        """Run one validated tool and append its feedback after confirmation."""
         if self.time_exceeded():
+            self.pending_gridworld_action = None
             return self.stop_for_time()
         action = self.action
         if action is None:
             raise RuntimeError("No tool action to execute")
-        allowed, reason, detail = self.budget.can_start_tool()
-        if not allowed:
-            return self.stop(
-                reason or TerminationReason.MAX_STEPS, detail or "max_tool_calls_exceeded"
+        if self.pending_gridworld_action is None:
+            allowed, reason, detail = self.budget.can_start_tool()
+            if not allowed:
+                return self.stop(
+                    reason or TerminationReason.MAX_STEPS, detail or "max_tool_calls_exceeded"
+                )
+            self.budget.tool_call_count += 1
+            started_payload: dict[str, JsonValue] = {"call_id": action.call_id, "name": action.name}
+            if self.planning_enabled and action.name == PLANNING_TOOL:
+                started_payload["transport"] = "local"
+            transport = getattr(self.environment, "tool_transport", None)
+            if isinstance(transport, str) and action.name in getattr(
+                self.environment, "remote_tools", ()
+            ):
+                started_payload["transport"] = transport
+            self.record(EventType.TOOL_STARTED, started_payload)
+
+        if self.gridworld_mcp:
+            if save is None:
+                raise CheckpointFailure("GridWorld MCP requires a durable action intent")
+            if self.pending_gridworld_action is None:
+                self.pending_gridworld_action = PendingGridWorldAction(action=action)
+                self.checkpoint("gridworld_mcp", save)
+            pending = self.pending_gridworld_action
+            if pending.attempts == 3:
+                self.pending_gridworld_action = None
+                return self.stop(
+                    TerminationReason.RUNTIME_ERROR, "gridworld_mcp_attempts_exhausted"
+                )
+            attempt = pending.attempts + 1
+            self.pending_gridworld_action = PendingGridWorldAction(action=action, attempts=attempt)
+            self.record(
+                EventType.GRIDWORLD_MCP_ATTEMPT,
+                {
+                    "call_id": action.call_id,
+                    "attempt": attempt,
+                    "confirmed_actions": self.public_state_snapshot["action_count"],
+                },
             )
-        self.budget.tool_call_count += 1
-        started_payload: dict[str, JsonValue] = {"call_id": action.call_id, "name": action.name}
-        if self.planning_enabled and action.name == PLANNING_TOOL:
-            started_payload["transport"] = "local"
-        transport = getattr(self.environment, "tool_transport", None)
-        if isinstance(transport, str) and action.name in getattr(
-            self.environment, "remote_tools", ()
-        ):
-            started_payload["transport"] = transport
-        self.record(EventType.TOOL_STARTED, started_payload)
+            self.checkpoint("gridworld_mcp", save)
+            try:
+                step = await asyncio.to_thread(
+                    cast(MCPGridWorldEnvironment, self.environment).step,
+                    action,
+                    timeout_seconds=self.remaining_seconds(),
+                )
+            except ConnectionError:
+                self.record(
+                    EventType.TOOL_FAILED,
+                    {
+                        "call_id": action.call_id,
+                        "error_code": "GRIDWORLD_MCP_UNAVAILABLE",
+                        "retryable": attempt < 3 and not self.time_exceeded(),
+                    },
+                )
+                if self.time_exceeded():
+                    self.pending_gridworld_action = None
+                    return self.stop_for_time()
+                if attempt == 3:
+                    self.pending_gridworld_action = None
+                    return self.stop(
+                        TerminationReason.RUNTIME_ERROR, "gridworld_mcp_attempts_exhausted"
+                    )
+                self.checkpoint("gridworld_mcp", save)
+                assert self.saved_state is not None
+                raise EpisodeSuspended(self.saved_state) from None
+            except ValueError:
+                self.pending_gridworld_action = None
+                self.record(
+                    EventType.TOOL_FAILED,
+                    {"call_id": action.call_id, "error_code": "GRIDWORLD_MCP_REPLY_MISMATCH"},
+                )
+                return self.stop(TerminationReason.RUNTIME_ERROR, "gridworld_mcp_reply_mismatch")
+            self.pending_gridworld_action = None
+
         try:
             # ToolLab may cross a real network boundary; keep the event loop responsive.
-            step = await asyncio.to_thread(self.environment.step, action)
+            if not self.gridworld_mcp:
+                step = await asyncio.to_thread(self.environment.step, action)
             if step.error is None:
                 private_state = self._validated_state(self.environment.snapshot())
                 public_state = self._validated_state(self.environment.public_state())
@@ -1126,7 +1600,7 @@ class EpisodeSession:
             {
                 "done": step.done,
                 "state": self.public_state_snapshot,
-                **({"call_id": action.call_id} if self.pending_calls else {}),
+                **({"call_id": action.call_id} if self.pending_calls or self.gridworld_mcp else {}),
             },
         )
         if self.planning_enabled and action.name == PLANNING_TOOL:
@@ -1174,5 +1648,11 @@ class EpisodeSession:
             token_usage=self.budget.total_token_usage(),
             estimated_cost=self.budget.total_estimated_cost(),
             duration_ms=int((perf_counter() - self.started) * 1000),
-            final_state=self.last_state,
+            final_state=(
+                self._validated_state(
+                    cast(MCPGridWorldEnvironment, self.environment).scoring_state()
+                )
+                if self.gridworld_mcp
+                else self.last_state
+            ),
         )

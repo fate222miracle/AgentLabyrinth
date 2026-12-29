@@ -1,0 +1,42 @@
+# Local ADR-065 benchmark only. Apply after compose.monitoring.yaml.
+name: agentlabyrinth-benchmark
+x-api: &api
+  image: agentlabyrinth-benchmark-backend
+  pull_policy: never
+  init: true
+  command: ["python", "-m", "uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/meta', timeout=5).close()"]
+    interval: 30s
+    start_period: 30s
+    start_interval: 3s
+    timeout: 7s
+    retries: 12
+
+services:
+  single:
+    <<: *api
+    environment:
+      AGENTLABYRINTH_WORKER_LAB: "1"
+    volumes: ["single:/app/artifacts"]
+    ports: ["127.0.0.1:14351:8000"]
+  threaded:
+    <<: *api
+    environment:
+      AGENTLABYRINTH_WORKER_LAB: "1"
+      AGENTLABYRINTH_FAKE_GRIDWORLD_THREAD: "1"
+    volumes: ["threaded:/app/artifacts"]
+    ports: ["127.0.0.1:14352:8000"]
+  api:
+    <<: *api
+    ports: !override ["127.0.0.1:14354:8000"]
+    environment:
+      AGENTLABYRINTH_MODEL_GATE: "0"
+  gridworker:
+    image: agentlabyrinth-benchmark-backend
+    environment:
+      AGENTLABYRINTH_MODEL_GATE: "0"
+
+volumes:
+  single:
+  threaded:

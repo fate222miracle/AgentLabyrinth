@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import {
-  AmbientLight, AnimationMixer, CircleGeometry, Color, DirectionalLight, Group, HemisphereLight,
+  AmbientLight, AnimationMixer, CircleGeometry, DirectionalLight, Group, HemisphereLight,
   LoopOnce, LoopRepeat, Mesh, MeshBasicMaterial, NeutralToneMapping, OrthographicCamera,
   RingGeometry, Scene, WebGLRenderer,
 } from 'three';
@@ -121,7 +121,6 @@ export async function createGridScene(
   const tiles = makeTileFactory(kit.scene);
   const world = new Group();
   const scene = new Scene();
-  scene.background = new Color(gallery ? '#223c46' : '#182b3a');
   scene.add(world, new HemisphereLight(0xf3faff, 0x587583, gallery ? 1.6 : 2.0), new AmbientLight(0xffffff, 0.28));
   const key = new DirectionalLight(0xfff5df, gallery ? 1.9 : 2.2);
   key.position.set(-3, 8, 5);
@@ -162,7 +161,8 @@ export async function createGridScene(
   }
 
   const canvas = document.createElement('canvas');
-  const renderer = new WebGLRenderer({ canvas, antialias: true });
+  const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setClearColor(0x000000, 0);
   renderer.toneMapping = NeutralToneMapping;
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
   const camera = new OrthographicCamera(-5, 5, 4, -4, 0.1, 50);

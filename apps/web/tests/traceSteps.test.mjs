@@ -2,14 +2,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { explainFailure } from '../src/traceSteps.ts';
 
-test('input limit reports the saved budget and distinguishes a post-response stop', () => {
+test('budget stops distinguish timing, use saved limits and tolerate older records', () => {
+  const saved = {
+    episode: { token_usage: { prompt_tokens: 20903, completion_tokens: 423 } },
+    agent: { budget: { max_prompt_tokens: 20000, max_completion_tokens: 400 } },
+    task: { token_budget: 21000 },
+  };
   const reason = 'agent_max_prompt_tokens_exceeded';
-  const message = explainFailure(reason, { used: 20903, limit: 20000 });
+  const message = explainFailure(reason, 'tool-lab-mcp-v1', saved);
   assert.match(message, /20,903 Token，上限 20,000 Token/);
   assert.match(message, /未执行后续工具/);
   assert.ok(message.includes(reason));
   assert.doesNotMatch(explainFailure(reason), /20,000|undefined/);
-  assert.match(explainFailure('agent_max_prompt_tokens_reached'), /下一轮模型请求/);
+  assert.match(explainFailure('agent_max_completion_tokens_exceeded', '', saved), /累计输出 423 Token，上限 400 Token/);
+  assert.match(explainFailure('task_token_budget_exceeded', '', saved), /21,326 Token，上限 21,000 Token/);
+  for (const name of ['agent_max_prompt_tokens', 'agent_max_completion_tokens', 'task_token_budget']) {
+    assert.match(explainFailure(name + '_reached'), /下一轮模型请求/);
+  }
 });
 
 test('network failure does not assert exhausted quota and unknown usage stops further admission', () => {
@@ -111,4 +120,9 @@ test('Replay never labels rejected or failed actions as successful', () => {
   assert.equal(stepOutcome([
     { step_index: 1, event_type: 'EPISODE_FINISHED', payload: { success: false, termination_reason: 'MAX_STEPS' } },
   ]), 'MAX_STEPS');
+});
+
+test('GridWorld explains premature model termination in terms of reaching the goal', () => {
+  assert.match(explainFailure('missing_submission', 'gridworld-key-door-v1'), /到达出口前停止调用工具/);
+  assert.match(explainFailure('missing_submission', 'tool-lab-m0-v1'), /未调用工具完成提交/);
 });

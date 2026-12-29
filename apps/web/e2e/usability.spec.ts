@@ -223,7 +223,12 @@ test('an interrupted stream keeps received events visible without inventing a re
   expect(response.ok()).toBeTruthy();
   const value: unknown = await response.json();
   const original = parseApi(episodeResponseSchema, value).artifact;
+  const writes: string[] = [];
+  page.on('request', r => {
+    if (r.method() === 'POST') writes.push(new URL(r.url()).pathname);
+  });
   for (const partial of [false, true]) {
+    writes.length = 0;
     // Use real saved events as a truncated SSE response fixture, with no completion.
     await page.route('**/api/v1/episodes/stream', async (route) => {
       await route.fulfill({ contentType: 'text/event-stream', body: partial
@@ -243,9 +248,68 @@ test('an interrupted stream keeps received events visible without inventing a re
       await expect(page.getByLabel('最终输出')).toContainText('请稍后按 Episode ID 回读最终产物');
       await page.locator('#trace-panel').scrollIntoViewIfNeeded();
       await page.screenshot({ path: testInfo.outputPath('interrupted-stream.png') });
+      const check = page.getByRole('button', { name: '查询本次结果' });
+      const saved = '/api/v1/episodes/' + original.episode.episode_id;
+      await page.route('**' + saved, route => route.fulfill({ status: 404, body: '' }));
+      await check.click();
+      await expect(page.getByRole('alert')).toContainText('暂未查到');
+      await expect(page.getByRole('region', { name: '实时工具调用流程' })).toBeVisible();
+      await page.unroute('**' + saved);
+      await page.route('**' + saved, route => route.fulfill({ json: {
+        ...(value as object), artifact: { ...original, events: original.events.slice(1) },
+      } }), { times: 1 });
+      await check.click();
+      await expect(page.getByRole('alert')).toContainText('与已收到的事件不一致');
+      await expect(page.locator('#eval-badge')).toHaveCount(0);
+      await page.reload();
+      await expect(page).toHaveURL(new RegExp('/runs/' + original.episode.episode_id));
+      await expect(page.locator('#eval-badge')).toBeVisible();
+      await expect(check).toHaveCount(0);
     } else {
       await expect(page.getByRole('region', { name: '实时工具调用流程' })).toHaveCount(0);
+      await page.reload();
+      await expect(page.getByText(/未收到运行 ID，无法自动查询/)).toBeVisible();
+      await expect(page.getByRole('button', { name: '查询本次结果' })).toHaveCount(0);
     }
+    expect(writes).toEqual(['/api/v1/episodes/stream']);
     await page.unroute('**/api/v1/episodes/stream');
   }
+});
+
+test('GridWorld resolves a missing completion on back navigation without resubmission', async ({ page }) => {
+  const writes: string[] = [];
+  const progress: string[] = [];
+  page.on('request', r => {
+    const path = new URL(r.url()).pathname;
+    if (r.method() !== 'GET' && path.startsWith('/api/')) writes.push(path);
+    if (path.endsWith('/execution')) progress.push(path);
+  });
+  await page.route('**/api/v1/episodes/stream', async route => {
+    expect(route.request().postDataJSON().provider).toBe('fake');
+    const response = await route.fetch();
+    const body = await response.text();
+    const end = body.indexOf('event: complete');
+    expect(end).toBeGreaterThan(0);
+    await route.fulfill({ contentType: 'text/event-stream', body: body.slice(0, end) });
+  });
+  await page.goto('/gridworld');
+  await page.locator('#run-button').click();
+  const check = page.getByRole('button', { name: '查询本次结果' });
+  await expect(check).toBeVisible();
+  const id = (await page.locator('.persistence-value').first().innerText()).trim();
+  expect(id).toMatch(/^[0-9a-f-]{36}$/);
+  const path = '**/api/v1/episodes/' + id;
+  await page.route(path, route => route.fulfill({ status: 404, body: '' }));
+  await page.reload();
+  await expect(page.getByRole('alert')).toContainText('暂未查到');
+  await expect(check).toBeVisible();
+  await expect(page.getByRole('button', { name: '继续本次运行' })).toHaveCount(0);
+  await page.unroute(path);
+  await page.goBack();
+  await expect(check).toHaveCount(0);
+  await page.goForward();
+  await expect(page).toHaveURL(new RegExp('/gridworld/' + id));
+  await expect(page.locator('#eval-badge')).toContainText('SUCCESS');
+  expect(writes).toEqual(['/api/v1/episodes/stream']);
+  expect(progress).toEqual([]);
 });

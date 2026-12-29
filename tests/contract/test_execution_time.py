@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
+from time import monotonic
 from unittest.mock import patch
 
 import pytest
@@ -28,8 +29,10 @@ from packages.domain.models import (
     ToolCall,
     ToolSchema,
 )
+from packages.domain.ports import ModelProvider
 from packages.environments.tool_lab.environment import ToolLabEnvironment
 from packages.evaluation.order_status import OrderStatusEvaluator
+from packages.providers import aihubmix
 from packages.providers.fake import FakeModelProvider
 from packages.runtime.factory import create_runtime
 from packages.runtime.session import CheckpointFailure, SessionState
@@ -58,7 +61,7 @@ def inputs(backend: RuntimeBackend) -> tuple[AgentSpec, TaskSpec]:
 def run(
     agent: AgentSpec,
     task: TaskSpec,
-    provider: FakeModelProvider,
+    provider: ModelProvider,
     environment: ToolLabEnvironment | None = None,
 ) -> EpisodeArtifact:
     """Exercise the public Runner, including evaluation and final-event ownership."""
@@ -114,6 +117,33 @@ def test_model_deadline_cancels_wait(backend: RuntimeBackend) -> None:
         artifact = run(agent, task, provider)
     assert_stopped(artifact, 1, 0)
     assert provider.cancelled
+    assert "upstream_usage_unknown" in artifact.episode.detail
+    assert not artifact.episode.estimated_cost.is_known
+    assert not any(e.event_type == EventType.MODEL_RESPONDED for e in artifact.events)
+
+
+@pytest.mark.parametrize("backend", ["handwritten", "langgraph", "pydantic_ai"])
+def test_episode_deadline_cancels_pacing_before_http(backend: RuntimeBackend) -> None:
+    """A queued request must not start HTTP after the Runner has stopped waiting."""
+    agent, task = inputs(backend)
+    agent = agent.model_copy(
+        update={
+            "budget": Budget(schema_version="1.1", max_execution_time_ms=80),
+            "model": ModelConfig(provider="aihubmix", model="fixture"),
+        }
+    )
+    provider = aihubmix.AIHubMixModelProvider(api_key="fixture", min_request_interval=13)
+    pacer = aihubmix._RequestPacer()
+    pacer._next_start = monotonic() + 13
+    with (
+        patch("packages.runtime.session.perf_counter", return_value=0.0),
+        patch.object(aihubmix, "_request_pacer", pacer),
+        patch("urllib.request.urlopen") as network,
+    ):
+        artifact = run(agent, task, provider)
+    network.assert_not_called()
+    assert not pacer._waiting
+    assert_stopped(artifact, 1, 0)
     assert "upstream_usage_unknown" in artifact.episode.detail
     assert not artifact.episode.estimated_cost.is_known
     assert not any(e.event_type == EventType.MODEL_RESPONDED for e in artifact.events)

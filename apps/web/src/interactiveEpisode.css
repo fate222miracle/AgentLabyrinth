@@ -1,0 +1,17 @@
+.interactive-episode { display: grid; gap: 1rem; }
+.interactive-launch { display: flex; justify-content: space-between; gap: 2rem; align-items: flex-start; }
+.interactive-launch h2 { margin-block: .8rem; }
+.interactive-launch .form-label { display: block; }
+.interactive-launch select { margin-top: .4rem; max-width: 26rem; }
+.interactive-actions { display: flex; flex-wrap: wrap; gap: .7rem; }
+.interactive-state h3 { margin-top: 0; }
+.interactive-proposal { border-left: 3px solid var(--accent, #a5482b); padding: 1rem 1.5rem; margin-block: 1.5rem; background: var(--bg-secondary, #f5f2ed); }
+.interactive-proposal dl { display: grid; grid-template-columns: minmax(6rem, auto) minmax(0, 1fr); gap: .8rem 2rem; }
+.interactive-proposal dt { color: var(--text-secondary); }
+.interactive-proposal dd { margin: 0; overflow-wrap: anywhere; }
+.interactive-result { margin-block: 1.5rem; }
+.interactive-timeline { list-style: none; margin: 1rem 0; padding: 0; }
+.interactive-timeline li { display: flex; flex-wrap: wrap; gap: 1rem; padding: .65rem 0; border-bottom: 1px solid var(--border-color, #ddd8d1); }
+.interactive-timeline span, .interactive-timeline small { color: var(--text-secondary); }
+.interactive-state pre { overflow: auto; max-width: 100%; }
+@media (max-width: 700px) { .interactive-launch { flex-direction: column; gap: 1rem; } .interactive-proposal { padding: .8rem; } .interactive-proposal dl { grid-template-columns: 1fr; gap: .35rem; } .interactive-proposal dd { margin-bottom: .6rem; } }

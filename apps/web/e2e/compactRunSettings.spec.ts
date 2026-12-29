@@ -105,3 +105,23 @@ test('grouped controls preserve explicit limits, rejected tools and read-only hi
   expect(posts).toEqual([]);
   expect(parseApi(episodeResponseSchema, await (await request.get(`/api/v1/episodes/${id}`)).json()).artifact).toEqual(original);
 });
+
+test('task library starts the alias task with the normal real-model budget', async ({ page, request }) => {
+  const meta = parseApi(metaSchema, await (await request.get('/api/v1/meta')).json());
+  const model = 'coding-glm-5.3-flash-free';
+  const task = 'reflection-stale-alias-001';
+  expect(meta.tasks.find(option => option.id === task)?.token_budget).toBe(2000);
+  await page.route('**/api/v1/meta', route => route.fulfill({ json: { ...meta, models: [...meta.models,
+    { ...meta.models[0], id: model, name: 'Coding GLM 5.3 Flash Free', provider: 'aihubmix', is_default: false }],
+  } }));
+  await page.route('**/api/v1/episodes/stream', route => route.fulfill({ status: 422, json: { detail: 'Offline request check' } }));
+  await page.goto('/tasks');
+  await page.getByLabel('查找任务', { exact: true }).fill(task);
+  await page.locator('.library-task').getByRole('button', { name: '配置运行 →' }).click();
+  await page.getByRole('button', { name: '修改任务与配置', exact: true }).click();
+  await page.locator('#model-select').selectOption(model);
+  await page.getByRole('button', { name: '完成配置', exact: true }).click();
+  const sent = page.waitForRequest(value => value.method() === 'POST' && value.url().endsWith('/api/v1/episodes/stream'));
+  await page.locator('#run-button').click();
+  expect((await sent).postDataJSON()).toMatchObject({ provider: 'aihubmix', model, task_id: task, token_budget: 8000 });
+});

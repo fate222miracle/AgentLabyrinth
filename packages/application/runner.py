@@ -21,6 +21,7 @@ from packages.domain.ports import AgentRuntime, Environment, Evaluator
 from packages.runtime.session import (
     CheckpointFailure,
     EpisodeSession,
+    EpisodeSuspended,
     ResumableRuntime,
     SessionState,
 )
@@ -56,13 +57,14 @@ async def run_episode(
             raise ValueError("New episode must have an empty Trace")
         recorder.record(EventType.EPISODE_STARTED, 0, {"seed": config.seed})
     else:
-        if not recorder.events:
+        history = recorder.events
+        if not history:
             raise ValueError("Resume requires an unfinished Trace")
         recorder.record(
             EventType.EPISODE_RESUMED,
             resume_state.budget.step_count,
             {"next_node": resume_state.next_node},
-            parent_event_id=recorder.events[-1].event_id,
+            parent_event_id=history[-1].event_id,
         )
     try:
         if resume_state is not None or save_checkpoint is not None:
@@ -97,10 +99,10 @@ async def run_episode(
             evaluation = evaluation.model_copy(
                 update={"success": False, "reason": "runtime_failed"}
             )
-    except CheckpointFailure:
+    except (CheckpointFailure, EpisodeSuspended):
         raise
     except Exception:
-        if resume_state is not None:
+        if resume_state is not None or config.tool_transport == "mcp":
             raise
         # Last-resort containment. Runtime must normalize expected failures itself,
         # preserving usage and state. Never copy an unknown exception into Trace.
@@ -121,10 +123,11 @@ async def run_episode(
             reason="unhandled_runtime_or_evaluator_error",
             metrics={"usage_complete": False},
         )
+    events = recorder.events
     if config.environment_version == GRIDWORLD_ENVIRONMENT_VERSION:
-        public_state = EpisodeSession.last_recorded_public_state(recorder.events)
+        public_state = EpisodeSession.last_recorded_public_state(events)
         episode = episode.model_copy(update={"final_state": public_state or {}})
-    recorder.record(
+    final = recorder.record(
         EventType.EPISODE_FINISHED,
         episode.step_count,
         {
@@ -132,10 +135,10 @@ async def run_episode(
             "success": evaluation.success,
             "detail": episode.detail,
         },
-        parent_event_id=recorder.events[-1].event_id,
+        parent_event_id=events[-1].event_id,
         duration_ms=int((perf_counter() - started) * 1000),
     )
-    responded = sum(event.event_type == EventType.MODEL_RESPONDED for event in recorder.events)
+    responded = sum(event.event_type == EventType.MODEL_RESPONDED for event in events)
     reference_cost = (
         official_reference_cost(agent.model.model, episode.token_usage)
         if agent.model.provider == "aihubmix"
@@ -155,6 +158,6 @@ async def run_episode(
         },
         episode=episode,
         evaluation=evaluation,
-        events=recorder.events,
+        events=(*events, final),
         reference_cost=reference_cost,
     )

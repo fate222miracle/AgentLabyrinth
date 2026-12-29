@@ -186,6 +186,19 @@ def test_trace_copy_isolation_redaction_and_parent() -> None:
         recorder.record(EventType.MODEL_REQUESTED, 2, {})
 
 
+def test_incremental_trace_is_isolated_and_validated() -> None:
+    recorder = JsonTraceRecorder(RunConfig())
+    start = recorder.record(EventType.EPISODE_STARTED, 0, {})
+    recorder.record(EventType.MODEL_REQUESTED, 1, {"key": 1}, parent_event_id=start.event_id)
+    (new_event,) = recorder.events_since(1)
+    new_event.payload.clear()
+    assert recorder.events[1].payload == {"key": 1}
+    assert recorder.events_since(2) == ()
+    broken = new_event.model_copy(update={"parent_event_id": uuid4()})
+    with pytest.raises(ValueError, match="Trace chain"):
+        JsonTraceRecorder.validate_history(recorder.episode_id, (start, broken))
+
+
 def test_trace_rejects_naive_time_and_backward_steps() -> None:
     """UTC and monotonic step indices are persistent event invariants."""
     recorder = JsonTraceRecorder(RunConfig())

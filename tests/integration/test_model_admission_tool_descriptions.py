@@ -280,3 +280,51 @@ def test_description_versions_preserve_strict_arguments_and_reject_mixed_registr
         ToolLabEnvironment(registry=old._registry, tool_set_version="v1.1.0")
     with pytest.raises(ValueError, match="Unsupported"):
         ToolLabEnvironment(tool_set_version="v99")
+
+
+@pytest.mark.parametrize("backend", ["handwritten", "langgraph", "pydantic_ai"])
+def test_reflection_task_only_offers_its_permitted_tools(
+    tmp_path: Path,
+    backend: RuntimeBackend,
+) -> None:
+    service = EpisodeService(artifacts_dir=tmp_path)
+    advertised: list[set[str]] = []
+    actions = [
+        ToolCall(
+            name="query_records",
+            call_id="old",
+            arguments={"table": "orders", "filters": {"order_id": "ORD-OLD-001"}},
+        ),
+        ToolCall(
+            name="query_records",
+            call_id="current",
+            arguments={"table": "orders", "filters": {"order_id": "ORD-001"}},
+        ),
+        ToolCall(
+            name="submit_answer",
+            call_id="submit",
+            arguments={"answer": "shipped", "evidence": ["order:ORD-001"]},
+        ),
+    ]
+
+    async def generate(
+        _self: object, messages: list[Message], tools: list[ToolSchema], config: ModelConfig
+    ) -> ModelResponse:
+        advertised.append({tool.name for tool in tools})
+        return ModelResponse(action=actions[len(advertised) - 1])
+
+    with patch("apps.api.service.AIHubMixModelProvider.generate", new=generate):
+        artifact = asyncio.run(
+            service.execute_episode(
+                CreateEpisodeRequest(
+                    schema_version="1.7" if backend == "pydantic_ai" else "1.5",
+                    provider="aihubmix",
+                    model="coding-minimax-m3-free",
+                    task_id="reflection-stale-alias-001",
+                    runtime_backend=backend,
+                    tool_call_mode="serial",
+                )
+            )
+        )
+    assert advertised == [{"query_records", "submit_answer"}] * 3
+    assert artifact.evaluation.success, artifact.episode.detail
