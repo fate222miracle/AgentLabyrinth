@@ -1,6 +1,10 @@
 # Current state
 
-更新日期 2026-12-28。需求唯一来源为 `docs/product/requirements.md` **V0.6**。
+更新日期 2026-12-29。需求唯一来源为 `docs/product/requirements.md` **V0.6**。
+
+## 2026-12-29 微服务迁移评审
+
+[评审与建议](../research/microservices-migration-review-20261229.md)整理了第 9 阶段的性能取舍和验证顺序。下一步在第二台电脑按同一提交复现三组对照，区分事件循环、线程排队和数据库等待。此次仅审查与整理文档，未重跑压测、调用模型或切换主站。
 
 ## 2026-12-28 风邮岛进入 GridWorld
 
