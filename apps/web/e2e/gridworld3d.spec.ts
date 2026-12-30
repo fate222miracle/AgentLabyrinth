@@ -25,6 +25,8 @@ async function expectSinglePickupAndDoor(page: Page) {
 }
 
 test('GridWorld displays accepted live moves and seeks history without replaying actions', async ({ page }, testInfo) => {
+  // Allow time for both live playback and history on software WebGL. Keep per-action deadlines.
+  test.slow();
   const errors: string[] = [];
   const posts: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -90,6 +92,7 @@ test('missing Blender asset falls back to the public 2D map', async ({ page }) =
 });
 
 test('the second GridWorld task opens on a larger board and replays its exploration', async ({ page }, testInfo) => {
+  test.slow(); // Live animation, screenshot and history share the same test budget.
   await page.goto('/gridworld');
   await page.getByRole('button', { name: '修改任务与配置', exact: true }).click();
   await page.getByRole('button', { name: /回廊档案室/ }).click();

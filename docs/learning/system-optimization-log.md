@@ -23,6 +23,8 @@
 
 本地 Windows、Python 3.12.14、Node 24.19、Chromium 153。分别执行 `python -m scripts.check --only` 的四个选项。Python 1,064 通过、16 跳过，Starlette 一条弃用警告，204 文件 Ruff 与 Mypy 通过，四组 22 格零退化，消融脚本通过。前端类型检查、构建、71 项 Node 测试通过。默认浏览器 120 通过、3 跳过，在隔离 SQLite 模式补跑这 3 项均通过。最终首帧时间初始化调整后，前端复测和 9 项定向浏览器检查均通过，含正常及低帧率对照。没有新增真实模型请求。GitHub 的 Linux 环境和 Node 22.21.1 仍需远端验证，历史失败不会因本地修改而改变。
 
+**云端复验与修正**　[首次分组运行](https://github.com/fate222miracle/AgentLabyrinth/actions/runs/52663184356/job/162976346660)的后端、前端和审计通过。浏览器 118 项通过，3 项跳过，2 项失败。两关均通过动作数、终点与截图，到切换回放时耗尽整例共用的 30 秒。仅对同时覆盖实时运行、截图、历史回放的两个长用例声明 Playwright 的 `test.slow()`，整例时限为 90 秒。首关 15 秒、第二关 20 秒的动作断言和默认 10 秒断言均不变，沿用单次执行与零重试。修正后以该分支最新的 [Actions 运行](https://github.com/fate222miracle/AgentLabyrinth/actions/workflows/quality.yml?query=branch%3Acodex%2Ffix-gridworld-ci-20261230) 为准。
+
 ## 2026-12-29 阶段 9 · 响应转发与历史读取分段
 
 ### 客户端和存储分别在等什么
