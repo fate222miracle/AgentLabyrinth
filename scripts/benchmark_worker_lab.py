@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import logging
+import re
 from itertools import pairwise
 from pathlib import Path
 from statistics import mean
@@ -14,6 +15,86 @@ from uuid import UUID
 import httpx
 
 from scripts.benchmark_gridworld import p95, run_one
+
+PHASES = ("dispatch", "executor", "read", "resume", "response")
+STORAGE = ("acquire", "fetch", "validate")
+TRANSPORT = ("before_send", "send", "await_headers", "handoff", "outside_app")
+READ_INTERVAL_SECONDS = 0.025
+
+
+class HistoryTransport:
+    """One HTTP/1.1 read. Only keep boundary times, never HTTP metadata."""
+
+    def __init__(self) -> None:
+        self.events: dict[str, float] = {}
+
+    async def trace(self, name: str, _: object) -> None:
+        if name in {
+            "connection.connect_tcp.started",
+            "connection.connect_tcp.complete",
+            "http11.send_request_headers.started",
+            "http11.send_request_body.complete",
+            "http11.receive_response_headers.complete",
+        }:
+            if name in self.events:
+                raise RuntimeError("Ambiguous HTTP history trace")
+            self.events[name] = perf_counter()
+
+    def phases(self, before: float, received: float, server_ms: float) -> dict[str, float]:
+        marks = self.events
+        tcp = {}
+        try:
+            sending = marks["http11.send_request_headers.started"]
+            sent = marks["http11.send_request_body.complete"]
+            ready = marks["http11.receive_response_headers.complete"]
+            if any(name.startswith("connection.") for name in marks):
+                start = marks["connection.connect_tcp.started"]
+                end = marks["connection.connect_tcp.complete"]
+                if not before <= start <= end <= sending:
+                    raise RuntimeError("Invalid TCP history trace")
+                tcp["connect"] = (end - start) * 1000
+        except KeyError as exc:
+            raise RuntimeError("Incomplete HTTP history trace") from exc
+        if not before <= sending <= sent <= ready <= received:
+            raise RuntimeError("Invalid HTTP history trace")
+        outside = (ready - sending) * 1000 - server_ms
+        # Five server durations are rounded independently to 0.001 ms.
+        if outside < -0.002501:
+            raise RuntimeError("Inconsistent HTTP and server history timing")
+        return {
+            "before_send": (sending - before) * 1000,
+            "send": (sent - sending) * 1000,
+            "await_headers": (ready - sent) * 1000,
+            "handoff": (received - ready) * 1000,
+            # Compare durations only. Includes scheduling on both sides of the socket.
+            "outside_app": outside,
+            **tcp,
+        }
+
+
+async def wait_for_read(due: float) -> float:
+    """Recheck the measurement clock after early timer wakeups, without busy waiting."""
+    now = perf_counter()
+    while now < due:
+        await asyncio.sleep(max(due - now, 0.001))
+        now = perf_counter()
+    return now
+
+
+def history_phases(response: httpx.Response) -> dict[str, float]:
+    """Reject incomplete lab probes rather than filling missing intervals with zeroes."""
+    phases: dict[str, float] = {}
+    for entry in response.headers.get("server-timing", "").split(","):
+        match = re.fullmatch(r"([a-z]+);dur=(\d{1,12}\.\d{3})", entry.strip())
+        if not match or match[1] not in PHASES + STORAGE or match[1] in phases:
+            raise RuntimeError("Missing or invalid lab history timing")
+        phases[match[1]] = float(match[2])
+    if phases.keys() != set(PHASES + STORAGE):
+        raise RuntimeError("Incomplete lab history timing")
+    # Each of the four intervals has been rounded to the nearest microsecond.
+    if sum(phases[key] for key in STORAGE) > phases["read"] + 0.002001:
+        raise RuntimeError("Overlapping lab history timing")
+    return phases
 
 
 def summarize(result_path: Path, log_path: Path) -> dict[str, object]:
@@ -59,7 +140,10 @@ async def measure(
     history_port: int | None = None,
     history_ids: tuple[UUID, ...] = (),
     expected: str | None = None,
+    diagnose_history: bool = False,
 ) -> dict[str, Any]:
+    if expected is not None and diagnose_history:
+        raise ValueError("Diagnostic requests cannot be used for comparison")
     if len(history_ids) > 100 or len(set(history_ids)) != len(history_ids):
         raise ValueError("Expected at most 100 distinct history IDs")
     url = f"http://127.0.0.1:{port}"
@@ -94,6 +178,14 @@ async def measure(
             check_history(await client.get(f"{history}/api/v1/episodes/{uid}"), uid)
         _, _, warmup_id, _ = await run_one(client, False)
         targets = targets or (warmup_id,)
+        probe_headers = {"X-Lab-History-Timing": "1"} if diagnose_history else {}
+        samples: list[dict[str, float]] = []
+        if diagnose_history:
+            probe = await client.get(
+                f"{history}/api/v1/episodes/{targets[0]}", headers=probe_headers
+            )
+            check_history(probe, targets[0])
+            history_phases(probe)
         limit = asyncio.Semaphore(concurrency)
         start = perf_counter()
         reads: list[float] = []
@@ -107,11 +199,16 @@ async def measure(
 
         async def read(i: int) -> None:
             # Fixed arrival times, independent of the previous response.
-            due = start + i * 0.025
-            await asyncio.sleep(max(0, due - perf_counter()))
+            due = start + i * READ_INTERVAL_SECONDS
             saved_id = targets[i % len(targets)]
-            before = perf_counter()
-            async with client.stream("GET", f"{history}/api/v1/episodes/{saved_id}") as response:
+            transport = HistoryTransport() if diagnose_history else None
+            before = await wait_for_read(due)
+            async with client.stream(
+                "GET",
+                f"{history}/api/v1/episodes/{saved_id}",
+                headers=probe_headers,
+                extensions={"trace": transport.trace} if transport else None,
+            ) as response:
                 received = perf_counter()
                 await response.aread()
             end = perf_counter()
@@ -121,6 +218,19 @@ async def measure(
             bodies.append(1000 * (end - received))
             reads.append(1000 * (end - before))
             check_history(response, saved_id)
+            if transport is not None:
+                server = history_phases(response)
+                samples.append(
+                    dict(
+                        index=i,
+                        lag=lag[-1],
+                        headers=headers[-1],
+                        body=bodies[-1],
+                        total=reads[-1],
+                        **server,
+                        **transport.phases(before, received, sum(server[k] for k in PHASES)),
+                    )
+                )
 
         async with asyncio.TaskGroup() as group:
             requests = [group.create_task(run()) for _ in range(runs)]
@@ -137,7 +247,7 @@ async def measure(
             or during != len(reads)
         ):
             raise RuntimeError("Duplicate episode or insufficient overlap; increase --runs")
-        return dict(
+        report: dict[str, Any] = dict(
             mode=mode,
             separate_history=history != url,
             runs=runs,
@@ -149,6 +259,13 @@ async def measure(
             read_count=during,
             history_id_count=len(targets),
             read_start_lag_p95_ms=p95(lag),
+            read_start_lag_min_ms=min(lag),
+            # Paired in completion order. Keep the HTTP-only threshold unchanged.
+            read_start_lag_ms=lag,
+            read_late_by_interval_count=sum(delay >= 1000 * READ_INTERVAL_SECONDS for delay in lag),
+            read_from_due_p95_ms=p95(
+                [delay + http for delay, http in zip(lag, reads, strict=True)]
+            ),
             read_headers_p95_ms=p95(headers),
             read_body_p95_ms=p95(bodies),
             first_ms=first,
@@ -156,10 +273,25 @@ async def measure(
             read_ms=reads,
             ids=ids,
         )
+        if diagnose_history:
+            # Rank once by end-to-end latency, retaining the matching server intervals.
+            slowest = sorted(samples, key=lambda row: row["total"], reverse=True)[:5]
+            keys = PHASES + STORAGE + TRANSPORT
+            connects = [row["connect"] for row in samples if "connect" in row]
+            report["history_diagnostics"] = {
+                "new_connections": len(connects),
+                "connect_p95_ms": p95(connects) if connects else None,
+                "phase_p95_ms": {k: p95([row[k] for row in samples]) for k in keys},
+                "slowest_five_mean_ms": {k: mean(row[k] for row in slowest) for k in keys},
+                "samples_ms": sorted(samples, key=lambda row: row["index"]),
+            }
+        return report
 
 
 def check_round(groups: dict[str, dict[str, Any]]) -> dict[str, bool]:
     """ADR-065 §6: thresholds must hold together in the same round."""
+    if any("history_diagnostics" in group for group in groups.values()):
+        raise ValueError("Diagnostic requests cannot be used for comparison")
     a, b, q = (groups[k] for k in ("api", "thread", "queue"))
     return {
         "throughput": q["episodes_per_minute"] >= a["episodes_per_minute"]
@@ -261,6 +393,11 @@ if __name__ == "__main__":
     )
     parser.add_argument("--runs", type=int, default=32)
     parser.add_argument("--concurrency", type=int, default=8)
+    parser.add_argument(
+        "--diagnose-history",
+        action="store_true",
+        help="Pair each HTTP history latency with lab server timings outside formal comparison.",
+    )
     parser.add_argument("--summarize", nargs=2, type=Path, metavar=("RUN_JSON", "DOCKER_LOG"))
     parser.add_argument(
         "--compare",
@@ -270,6 +407,8 @@ if __name__ == "__main__":
         help="Run 624 isolated Fake episodes on three local ports (32 per group, concurrency 8).",
     )
     options = parser.parse_args()
+    if options.diagnose_history and (options.compare or options.summarize):
+        parser.error("--diagnose-history requires a standalone lab run")
     if options.compare:
         if (
             options.summarize
@@ -297,6 +436,7 @@ if __name__ == "__main__":
             options.concurrency,
             history_port=options.history_port,
             history_ids=tuple(options.history_id),
+            diagnose_history=options.diagnose_history,
         )
     )
     print(json.dumps(result), flush=True)

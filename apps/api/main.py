@@ -33,6 +33,7 @@ from apps.api.interactive import (
     ExecutionView,
     InteractiveRequest,
 )
+from apps.api.lab_history import HistoryTiming
 from apps.api.schemas import (
     CreateEpisodeRequest,
     CreateEpisodeReviewRequest,
@@ -155,7 +156,13 @@ async def require_local_browser_origin(
             and not evaluation
         ):
             return JSONResponse(status_code=403, content={"detail": "Offline tutorial lab only"})
+        timing = None
+        if request.method == "GET" and request.headers.get("x-lab-history-timing") == "1":
+            timing = HistoryTiming()
+            request.state.history_timing = timing
         response = await call_next(request)
+        if timing and timing.resumed and response.status_code == 200:
+            response.headers["Server-Timing"] = timing.server_timing()
         if (
             hasattr(request.state, "gridworld_queue")
             and os.getenv("AGENTLABYRINTH_PG_DISPATCH") == "1"
@@ -861,10 +868,15 @@ async def list_gridworld_reviews(
 )
 async def get_episode(
     episode_id: UUID,
+    request: Request,
     service: Annotated[EpisodeService, Depends(get_episode_service)],
 ) -> EpisodeResponse:
     """Read a saved artifact by its strictly validated UUID."""
-    artifact = await asyncio.to_thread(service.get_episode, episode_id)
+    timing: HistoryTiming | None = getattr(request.state, "history_timing", None)
+    if timing is None:
+        artifact = await asyncio.to_thread(service.get_episode, episode_id)
+    else:
+        artifact = await timing.read(service.get_episode, episode_id)
     if artifact is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
