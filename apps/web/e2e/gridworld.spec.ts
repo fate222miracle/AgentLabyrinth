@@ -2,6 +2,8 @@ import { expect, test } from '@playwright/test';
 import { episodeResponseSchema, parseApi } from '../src/apiContracts';
 
 test('GridWorld Fake live runs expose arrived state and history replay never posts', async ({ page, request }, testInfo) => {
+  // Five full-page captures check layout and replay. Motion has its own 3D tests.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   const writes: string[] = [];
   const episodeResponses: { method: string; status: number; path: string }[] = [];
   const pageErrors: string[] = [];
