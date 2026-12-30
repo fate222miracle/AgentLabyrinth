@@ -294,7 +294,7 @@ export async function createGridScene(
   const observer = new ResizeObserver(resize);
   observer.observe(host);
   let latest: PublicGridState[] = [];
-  let lastFrame = 0;
+  let lastFrame = performance.now();
   let frame = 0;
   let visible = true;
   const intersection = new IntersectionObserver(([entry]) => {
@@ -304,7 +304,8 @@ export async function createGridScene(
   function tick(now: number) {
     frame = requestAnimationFrame(tick);
     if (now - lastFrame < 30) return;
-    const delta = Math.min(0.06, (now - lastFrame) / 1000);
+    // Follow slow frames down to 5 fps. After a tab stall, keep each turn and action visible.
+    const delta = Math.min(0.2, (now - lastFrame) / 1000);
     lastFrame = now;
     if (!current || reducedMotion.matches) return;
     advance(delta);

@@ -1,6 +1,10 @@
 # Current state
 
-更新日期 2026-12-29。需求唯一来源为 `docs/product/requirements.md` **V0.6**。
+更新日期 2026-12-30。需求唯一来源为 `docs/product/requirements.md` **V0.6**。
+
+## 2026-12-30 · GridWorld 播放与 CI 复验
+
+本地分支 `codex/fix-gridworld-ci-20261230` 从 `7d8019d` 创建。已复现低帧率滞后及批量首屏漏播，调整时钟和首帧选择，分开四项质量检查。复现方法、Windows 路径修复和验证范围见[优化记录](../learning/system-optimization-log.md)。本地各组通过，远端结果见[修复分支的检查记录](https://github.com/fate222miracle/AgentLabyrinth/actions/workflows/quality.yml?query=branch%3Acodex%2Ffix-gridworld-ci-20261230)。未修改主分支保护或请求真实模型。第九阶段性能验收仍独立进行，工位历史诊断的七个未提交文件保留在另一工作区。
 
 ## 2026-12-29 第 9 阶段 · 继续保留原响应路径
 

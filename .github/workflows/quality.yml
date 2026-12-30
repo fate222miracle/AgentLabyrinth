@@ -13,7 +13,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  quality:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [backend, frontend, audit, browser]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -24,30 +28,45 @@ jobs:
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        if: matrix.suite == 'backend' || matrix.suite == 'browser'
         with:
           version: '0.11.18'
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        if: matrix.suite != 'backend'
         with:
           node-version: '22.21.1'
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
-      - name: Install locked dependencies
-        run: |
-          uv --cache-dir .uv-cache sync --locked
-          npm --prefix apps/web ci
+      - name: Install locked Python dependencies
+        if: matrix.suite == 'backend' || matrix.suite == 'browser'
+        run: uv --cache-dir .uv-cache sync --locked
+      - name: Install locked web dependencies
+        if: matrix.suite != 'backend'
+        run: npm --prefix apps/web ci --no-audit
       - name: Install test browser
+        if: matrix.suite == 'browser'
         working-directory: apps/web
         run: npx playwright install --with-deps --no-shell chromium
-      - name: Shared quality gate (Fake only)
-        run: uv --cache-dir .uv-cache run --locked python -m scripts.check
+      - name: Run ${{ matrix.suite }} checks (Fake only)
+        run: |
+          if [ -d .venv ]; then source .venv/bin/activate; fi
+          python -m scripts.check --only "${{ matrix.suite }}"
       - name: Retain only quality and browser diagnostics
-        if: always()
+        if: always() && (matrix.suite == 'backend' || matrix.suite == 'browser')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: quality-${{ github.run_id }}
+          name: quality-${{ matrix.suite }}-${{ github.run_id }}
           path: |
             artifacts/quality/
             artifacts/playwright/
             artifacts/playwright-report/
           retention-days: 7
           if-no-files-found: ignore
+
+  quality:
+    needs: checks
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all four checks
+        run: test "${{ needs.checks.result }}" = success

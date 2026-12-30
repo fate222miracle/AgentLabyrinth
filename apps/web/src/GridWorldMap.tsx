@@ -149,6 +149,8 @@ export function GridWorldMap({ events, cutoff = events.length - 1, animate = fal
   animate?: boolean;
 }) {
   const [view, setView] = useState<'3d' | '2d'>('3d');
+  // A first live render may already contain several actions. Reopening 3D is a seek.
+  const [playFromStart, setPlayFromStart] = useState(animate);
   const [stageStatus, setStageStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const { states, invalid } = useMemo(() => publicStates(events, cutoff), [events, cutoff]);
   const state = states[states.length - 1];
@@ -186,12 +188,14 @@ export function GridWorldMap({ events, cutoff = events.length - 1, animate = fal
     {stageStatus !== 'failed' && <div className="gridworld-view-control" role="group" aria-label="地图显示方式">
       <button type="button" className="btn-secondary" aria-pressed={view === '3d'} onClick={() => {
         if (view === '3d') return;
+        setPlayFromStart(false);
         setStageStatus('loading');
         setView('3d');
       }}>三维场景</button>
       <button type="button" className="btn-secondary" aria-pressed={view === '2d'} onClick={() => setView('2d')}>二维地图</button>
     </div>}
-    {showStage && <GridWorldStage states={states} animate={animate} onStatus={setStageStatus} />}
+    {showStage && <GridWorldStage states={states} initial={playFromStart && animate ? states[0] : state}
+      animate={animate} onStatus={setStageStatus} />}
     {showStage && stageStatus === 'loading' && <p role="status">正在加载角色与场景，二维地图可先查看。</p>}
     {stageStatus === 'failed' && <p role="status">三维场景暂不可用，已切换到二维地图。</p>}
     <div className={showStage && stageStatus === 'ready' ? 'sr-only' : undefined}>

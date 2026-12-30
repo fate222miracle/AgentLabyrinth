@@ -1,17 +1,8 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test.use({ launchOptions: { args: ['--enable-unsafe-swiftshader'] } });
 
-test('GridWorld displays accepted live moves and seeks history without replaying actions', async ({ page }, testInfo) => {
-  const errors: string[] = [];
-  const posts: string[] = [];
-  page.on('pageerror', error => errors.push(error.message));
-  page.on('request', request => {
-    if (request.method() === 'POST' && request.url().includes('/api/v1/episodes')) posts.push(request.url());
-  });
-  await page.goto('/gridworld');
-  await page.getByRole('button', { name: '修改任务与配置', exact: true }).click();
-  await page.locator('#gridworld-scenario').selectOption('illegal-action');
+async function observeClips(page: Page) {
   await page.evaluate(() => {
     const clips: string[] = [];
     const observer = new MutationObserver(records => {
@@ -24,6 +15,28 @@ test('GridWorld displays accepted live moves and seeks history without replaying
     });
     observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-clip'] });
   });
+}
+
+async function expectSinglePickupAndDoor(page: Page) {
+  const observedClips = (await page.locator('body').getAttribute('data-observed-clips'))?.split(',') ?? [];
+  expect(observedClips).toEqual(expect.arrayContaining(['Walk', 'PickUp', 'OpenDoor']));
+  expect(observedClips.filter(clip => clip === 'PickUp')).toHaveLength(1);
+  expect(observedClips.filter(clip => clip === 'OpenDoor')).toHaveLength(1);
+}
+
+test('GridWorld displays accepted live moves and seeks history without replaying actions', async ({ page }, testInfo) => {
+  // Allow time for both live playback and history on software WebGL. Keep per-action deadlines.
+  test.slow();
+  const errors: string[] = [];
+  const posts: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().includes('/api/v1/episodes')) posts.push(request.url());
+  });
+  await page.goto('/gridworld');
+  await page.getByRole('button', { name: '修改任务与配置', exact: true }).click();
+  await page.locator('#gridworld-scenario').selectOption('illegal-action');
+  await observeClips(page);
   await page.locator('#run-button').click();
   const map = page.getByRole('region', { name: 'Agent 可见地图' });
   const canvas = map.locator('.gridworld-stage canvas');
@@ -31,10 +44,7 @@ test('GridWorld displays accepted live moves and seeks history without replaying
   await expect(canvas).toHaveAttribute('data-action', '9', { timeout: 15_000 });
   await expect(canvas).toBeInViewport({ ratio: 0.4 });
   await expect(canvas).toHaveAttribute('data-position', '5,2');
-  const observedClips = (await page.locator('body').getAttribute('data-observed-clips'))?.split(',') ?? [];
-  expect(observedClips).toEqual(expect.arrayContaining(['Walk', 'PickUp', 'OpenDoor']));
-  expect(observedClips.filter(clip => clip === 'PickUp')).toHaveLength(1);
-  expect(observedClips.filter(clip => clip === 'OpenDoor')).toHaveLength(1);
+  await expectSinglePickupAndDoor(page);
   await expect(map.locator('.gridworld-rejections')).toContainText('Movement blocked.');
   await map.screenshot({ path: testInfo.outputPath('gridworld-3d-completed.png') });
 
@@ -82,6 +92,7 @@ test('missing Blender asset falls back to the public 2D map', async ({ page }) =
 });
 
 test('the second GridWorld task opens on a larger board and replays its exploration', async ({ page }, testInfo) => {
+  test.slow(); // Live animation, screenshot and history share the same test budget.
   await page.goto('/gridworld');
   await page.getByRole('button', { name: '修改任务与配置', exact: true }).click();
   await page.getByRole('button', { name: /回廊档案室/ }).click();
@@ -104,4 +115,20 @@ test('the second GridWorld task opens on a larger board and replays its explorat
   await page.getByRole('button', { name: '二维地图', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await map.locator('.gridworld-board').evaluate(board => board.scrollWidth <= board.clientWidth)).toBe(true);
+});
+
+test('a buffered first delivery animates once, switching back to 3D seeks to the current action', async ({ page }) => {
+  // Deliver the real Fake stream in one response, as a buffering proxy can do.
+  await page.route('**/api/v1/episodes/stream', async route => route.fulfill({ response: await route.fetch() }));
+  await page.goto('/gridworld');
+  await observeClips(page);
+  await page.locator('#run-button').click();
+  const canvas = page.locator('.gridworld-stage canvas');
+  await expect(canvas).toHaveAttribute('data-action', '8', { timeout: 15_000 });
+  await expectSinglePickupAndDoor(page);
+  await page.getByRole('button', { name: '二维地图', exact: true }).click();
+  await expect(canvas).toHaveCount(0);
+  await page.getByRole('button', { name: '三维场景', exact: true }).click();
+  await expect(canvas).toHaveAttribute('data-action', '8');
+  await expectSinglePickupAndDoor(page);
 });

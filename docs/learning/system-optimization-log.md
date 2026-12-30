@@ -8,6 +8,23 @@
 
 后续记录写清工作类型、涉及模块、原始问题、处理过程、对照条件、结果与适用范围。混合任务拆开记录。测量未复现、方案未落地或指标变差也应写明。
 
+## 2026-12-30 · GridWorld 低帧率与交付检查
+
+**工作类型**　可靠性修复。基于主分支 `7d8019d`，工作区 `codex/fix-gridworld-ci-20261230`。此前 [#15 的依赖检查](https://github.com/fate222miracle/AgentLabyrinth/actions/runs/51497401616) 和 [#21 的浏览器测试](https://github.com/fate222miracle/AgentLabyrinth/actions/runs/52547213390) 失败原因不同。本轮 npm 审计为零，重点复核后者。
+
+| 复现条件 | 原版 | 处理与复验 |
+|---|---|---|
+| Windows 本机 Chromium 正常速度 | 原有定向检查 5/5 通过 | 保留两关动作数、终点、拾取、开门、拒绝和回放不重发检查 |
+| 临时测试让浏览器帧回调间隔至少 190 ms | 首关 15 秒只播到 8/9，第二关 20 秒只播到 10/14 | [场景时钟](../../apps/web/src/gridWorldScene.ts)从创建时刻开始，单帧上限由 60 改为 200 ms。约 5 帧/秒复测两关在原时限内完成。更慢或标签页挂起仍限制单帧跳跃，避免跨过整个动作 |
+| 首次渲染前一次送达完整的离线事件流 | 两次均直接进入待机，漏播中间动作 | [首帧选择](../../apps/web/src/GridWorldMap.tsx)在首次实时显示时从已到达的首个公开状态播放，回看与切回三维从当前进度定位。[新增回归](../../apps/web/e2e/gridworld3d.spec.ts)验证拾取和开门各一次 |
+| 五个视口的整页截图 | 云端曾在截图或点击时用尽 30 秒，本机未复现该超时 | [布局测试](../../apps/web/e2e/gridworld.spec.ts)启用减少动态效果偏好，保留所有截图、运行与导航断言。独立三维测试继续播放动画 |
+
+**工作类型**　持续集成。将[同一套命令](../../scripts/check.py)拆为 backend、frontend、audit、browser 四项，省略 `--only` 仍跑完整检查。[工作流](../../.github/workflows/quality.yml)并行执行，单项失败不取消其余项，原 `quality` 汇总要求四项全部成功。分别解析工作流和核对命令集合，未改远端保护规则。Windows 深层工作树第一次全量测试有 62 项失败，首个失败的临时文件路径长 268 个字符。Windows 后端证据改用独立系统临时目录并打印位置，Linux 保留原归档位置。未改用例或放宽失败判定。
+
+本地 Windows、Python 3.12.14、Node 24.19、Chromium 153。分别执行 `python -m scripts.check --only` 的四个选项。Python 1,064 通过、16 跳过，Starlette 一条弃用警告，204 文件 Ruff 与 Mypy 通过，四组 22 格零退化，消融脚本通过。前端类型检查、构建、71 项 Node 测试通过。默认浏览器 120 通过、3 跳过，在隔离 SQLite 模式补跑这 3 项均通过。最终首帧时间初始化调整后，前端复测和 9 项定向浏览器检查均通过，含正常及低帧率对照。没有新增真实模型请求。GitHub 的 Linux 环境和 Node 22.21.1 仍需远端验证，历史失败不会因本地修改而改变。
+
+**云端复验与修正**　[首次分组运行](https://github.com/fate222miracle/AgentLabyrinth/actions/runs/52663184356/job/162976346660)的后端、前端和审计通过。浏览器 118 项通过，3 项跳过，2 项失败。两关均通过动作数、终点与截图，到切换回放时耗尽整例共用的 30 秒。仅对同时覆盖实时运行、截图、历史回放的两个长用例声明 Playwright 的 `test.slow()`，整例时限为 90 秒。首关 15 秒、第二关 20 秒的动作断言和默认 10 秒断言均不变，沿用单次执行与零重试。修正后以该分支最新的 [Actions 运行](https://github.com/fate222miracle/AgentLabyrinth/actions/workflows/quality.yml?query=branch%3Acodex%2Ffix-gridworld-ci-20261230) 为准。
+
 ## 2026-12-29 阶段 9 · 响应转发与历史读取分段
 
 ### 客户端和存储分别在等什么

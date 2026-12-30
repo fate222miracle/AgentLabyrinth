@@ -39,6 +39,7 @@ type使用`feat`、`fix`、`refactor`、`test`、`docs`、`chore`、`ci`；scope
 - 一个PR解决一个问题。界面变更附真实截图；协议/执行变化附可追溯测试或Trace说明。私有产物不直接上传。
 - 每项验证写实际命令、日期和结果；未运行、失败、受环境阻塞分别标明。旧门禁不能替代本次结果，Fake不能写成真实模型收益。
 - 按改动风险运行相关检查，合并前完成需求规定的质量门禁。完整入口为`uv --cache-dir .uv-cache run --locked python -m scripts.check`；本机Edge与CI Chromium分开记录。
+- 定位单项失败时，在完整命令末尾追加 `--only backend`、`--only frontend`、`--only audit` 或 `--only browser`。四项独立运行，全部成功才通过 GitHub 的 `quality` 汇总。Windows 后端检查会打印本次独立临时目录，方便在深层工作树里读取测试证据。
 - 现有`.github/workflows/quality.yml`在push/PR触发`quality`作业；工作流文件存在不等于某次CI已通过。真实模型授权与离线CI分开，CI不使用模型Key。
 - 审查先看范围、契约、失败处理和来源，再看可维护性与格式。AI自查如实标注，不冒充独立人工审批。
 - 由负责人确认合并。个人项目可记录负责人自查，不虚构第二位审查者；多人协作时再要求独立审批。
